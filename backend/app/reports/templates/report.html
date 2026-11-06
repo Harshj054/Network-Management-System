@@ -1,0 +1,1131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ d.title }}</title>
+</head>
+<body>
+
+{# ───────────────────────────── cover ───────────────────────────── #}
+<div class="cover">
+  <div>
+    <p class="muted" style="font-size:8pt;text-transform:uppercase;letter-spacing:.08em;margin:0">
+      NetOrbit Network Management System
+    </p>
+    <h1 class="cover-title">{{ d.title }}</h1>
+    <div class="rule"></div>
+  </div>
+
+  <dl>
+    <dt>Scope</dt>
+    <dd>{{ kind_label }}</dd>
+
+    <dt>Period covered</dt>
+    <dd>
+      {% if d.period_start or d.period_end %}
+        {{ d.period_start|dt if d.period_start else 'the beginning of the trail' }}
+        &nbsp;to&nbsp;
+        {{ d.period_end|dt if d.period_end else 'now' }}
+      {% else %}
+        All recorded activity
+      {% endif %}
+    </dd>
+
+    <dt>Generated</dt>
+    <dd>{{ d.generated_at|dt }} by {{ d.generated_by }}</dd>
+
+    <dt>Report reference</dt>
+    <dd class="mono cover-ref">{{ report_id }} · issued {{ d.generated_at|dt }}</dd>
+
+    {% if d.run %}
+    <dt>Compliance run</dt>
+    <dd>
+      Run {{ d.run.id }}, evaluated {{ d.run.started_at|dt }}
+      <span class="muted">· rule set {{ d.run.checks_version }}</span>
+    </dd>
+    {% endif %}
+
+    <dt>Audit trail state</dt>
+    <dd>
+      {{ '{:,}'.format(d.attestation.event_count) }} events,
+      head {{ d.attestation.head_seq or '—' }}
+      <span class="mono">{{ (d.attestation.head_hash or '')[:16] }}…</span>
+    </dd>
+  </dl>
+
+  <div class="spacer"></div>
+
+  {# Kind-aware. The compliance wording promises a pinned run, and an
+     estate or device report has no run behind it -- claiming one would
+     describe a property the document does not have. #}
+  <div class="callout">
+    <strong>What this document is</strong>
+    {% if d.kind in ('estate', 'device') %}
+    It states what the inventory held at the moment it was generated — a
+    snapshot, not a live view, and it does not change afterwards. A blank
+    field means no value has ever been recorded for it. Nothing here is
+    scored: judgements against policy are made by the compliance engine and
+    recorded against a run and a policy version, and are reported
+    separately. The integrity of the underlying trail, and the limits of
+    that assurance, are set out in the attestation section.
+    {% else %}
+    It states what the system recorded and measured at the moment it was
+    generated. Findings are read from a stored compliance run, not
+    recomputed, so this report does not change if the estate is fixed
+    afterwards. The integrity of the underlying trail, and the limits of
+    that assurance, are set out in the attestation section.
+    {% endif %}
+  </div>
+</div>
+
+{# ──────────────────────────── uptime ───────────────────────────── #}
+{# Page two of every report that covers more than one device. The headline
+   the document is opened for, with its own arithmetic printed beside it so
+   a reader can check the figure rather than take it. #}
+{% if c.uptime_panel and c.uptime_panel.uptime_pct is not none %}
+{% set p = c.uptime_panel %}
+<section class="uptime-page">
+  <h2>Uptime and downtime</h2>
+  <p class="uptime-period">
+    {{ p.window_start|dt }} to {{ p.window_end|dt }}
+    · {{ p.devices_measured }} device{{ '' if p.devices_measured == 1 else 's' }} measured
+  </p>
+
+  <div class="hero">
+    <div class="hero-figure">{{ p.uptime_pct|pct }}</div>
+    <div class="hero-side">
+      <span class="hero-label">Uptime</span>
+      <p class="hero-sub">
+        {{ p.downtime_pct|pct }} downtime &mdash;
+        {{ '{:,.0f}'.format(p.downtime_seconds / 3600) }} of
+        {{ '{:,.0f}'.format(p.total_seconds / 3600) }} device-hours measured.
+      </p>
+    </div>
+  </div>
+
+  {{ proportion_bar(p.uptime_pct, p.downtime_pct) }}
+  <div class="key">
+    <span><i class="swatch up"></i>Uptime</span>
+    <span><i class="swatch down"></i>Downtime</span>
+  </div>
+
+  <div class="formula">
+    <div class="formula-line">
+      Uptime % = (Total Time &minus; Downtime) &divide; Total Time &times; 100
+    </div>
+    <div class="formula-sub">
+      = ({{ '{:,.1f}'.format(p.total_seconds / 3600) }} &minus;
+      {{ '{:,.1f}'.format(p.downtime_seconds / 3600) }}) &divide;
+      {{ '{:,.1f}'.format(p.total_seconds / 3600) }} &times; 100
+      = <strong>{{ p.uptime_pct|pct }}</strong>
+      <span class="muted">· device-hours</span>
+    </div>
+  </div>
+
+  <table class="uptime-terms">
+    <thead><tr><th style="width:44mm">Term</th><th style="width:40mm">Hours</th><th>As measured</th></tr></thead>
+    <tbody>
+      <tr><td>Total Time</td>
+          <td class="num">{{ '{:,.1f}'.format(p.total_seconds / 3600) }}</td>
+          <td>{{ p.devices_measured }} device{{ '' if p.devices_measured == 1 else 's' }}, each counted for as long as it was watched</td></tr>
+      <tr><td>Downtime</td>
+          <td class="num">{{ '{:,.1f}'.format(p.downtime_seconds / 3600) }}</td>
+          <td>recorded unreachable</td></tr>
+      <tr><td>Available Time</td>
+          <td class="num">{{ '{:,.1f}'.format(p.available_seconds / 3600) }}</td>
+          <td>recorded reachable &mdash; Total Time &minus; Downtime</td></tr>
+    </tbody>
+  </table>
+
+  {% if p.composition and p.composition|length > 1 %}
+  <h3>What this figure is made of</h3>
+  <table class="uptime-terms">
+    <thead><tr><th style="width:52mm">Group</th><th style="width:20mm" class="num">Devices</th>
+               <th style="width:24mm" class="num">Uptime</th><th>Downtime</th></tr></thead>
+    <tbody>
+      {% for g in p.composition %}
+      <tr{% if g.kind == 'snmp' %} class="row-lead"{% endif %}>
+          <td>{{ g.label }}</td>
+          <td class="num">{{ g.devices }}</td>
+          <td class="num"><strong>{{ g.uptime_pct|pct }}</strong></td>
+          <td>{{ g.down_seconds|dur }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted figure-note">{{ p.composition_note }}</p>
+  {% endif %}
+
+  {% if p.trend and p.trend.buckets %}
+  <h3>Downtime over the period</h3>
+  {{ downtime_columns(p.trend.buckets) }}
+  <p class="muted figure-note">
+    Downtime rather than availability, and measured from zero. On a
+    healthy estate every period sits against a 99&ndash;100% ceiling where
+    real differences vanish, and cutting the axis to reveal them would
+    exaggerate every one of them.
+    {% if 'estate_availability' in d.sections and c.estate_availability %}
+    The availability each period works out at is tabulated with the
+    availability section.
+    {% endif %}
+  </p>
+  {% endif %}
+
+  {% if p.window_clipped %}
+  <div class="callout">
+    A {{ p.window_days }}-day period was requested, but state changes have
+    only been recorded since {{ p.recording_since|dt }}. Every figure on
+    this page covers that shorter period. Reachability before then was
+    never written down and cannot be reconstructed.
+  </div>
+  {% endif %}
+  {% if p.devices_without_evidence %}
+  <div class="callout">
+    {{ p.devices_without_evidence }} device{{ '' if p.devices_without_evidence == 1 else 's' }}
+    recorded no state change in this period and {{ 'is' if p.devices_without_evidence == 1 else 'are' }}
+    in neither term above. A device with no evidence is left out rather
+    than counted as having been up.
+  </div>
+  {% endif %}
+  <div class="callout">{{ p.note }}</div>
+</section>
+{% endif %}
+
+{# ──────────────────────── uptime by device ─────────────────────── #}
+{# Straight after the estate headline, so the number on page two and the
+   rows it is made of sit together rather than twenty pages apart. #}
+{% if 'estate_device_uptime' in d.sections and c.estate_device_uptime %}
+{% set u = c.estate_device_uptime %}
+<section>
+  <h2>Uptime by device</h2>
+  <p>
+    {{ u.window_start|dt }} to {{ u.window_end|dt }}.
+    {{ u.with_evidence }} of {{ u.rows|length }} devices have recorded
+    evidence over this period{% if u.reporting_agent_uptime %}, and
+    {{ u.reporting_agent_uptime }} also report their own uptime over
+    SNMP{% endif %}. Least available first.
+  </p>
+
+  <table class="device-uptime">
+    <thead>
+      <tr><th style="width:26mm">Address</th><th style="width:34mm">Hostname</th>
+          <th style="width:19mm" class="num">Uptime</th>
+          <th style="width:17mm" class="num">Total h</th>
+          <th style="width:17mm" class="num">Down h</th>
+          <th style="width:13mm" class="num">Outages</th>
+          <th style="width:21mm">Reported up</th>
+          <th>Booted</th></tr>
+    </thead>
+    <tbody>
+      {% for r in u.rows %}
+      {# The address is already its own column, so a device with no
+         hostname shows a blank rather than the address twice. #}
+      <tr><td class="mono">{{ r.ip }}</td>
+          <td>{{ r.name if r.name != r.ip else '—' }}</td>
+          {% if r.evidence %}
+          <td class="num pct">{{ r.uptime_pct|pct }}</td>
+          <td class="num">{{ '{:,.1f}'.format(r.measured_seconds / 3600) }}</td>
+          <td class="num">{{ '{:,.1f}'.format(r.down_seconds / 3600) }}</td>
+          <td class="num">{{ r.outages }}</td>
+          {% else %}
+          <td class="num none">no evidence</td>
+          <td class="num none">&mdash;</td>
+          <td class="num none">&mdash;</td>
+          <td class="num none">&mdash;</td>
+          {% endif %}
+          <td>{% if r.reported_uptime_seconds is not none %}{{ r.reported_uptime_seconds|dur }}{% if r.near_counter_wrap %} <strong>*</strong>{% endif %}{% else %}&mdash;{% endif %}</td>
+          <td>{% if r.reported_booted_at %}{{ r.reported_booted_at|dt }}{% else %}&mdash;{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if u.rows | selectattr('near_counter_wrap') | first %}
+  <p class="muted figure-note">
+    * The SNMP uptime counter is 32-bit and wraps a little past 497 days.
+    A reading marked here is close enough to that point that it will
+    restart on its own without the host having rebooted.
+  </p>
+  {% endif %}
+  <div class="callout">{{ u.note }}</div>
+</section>
+{% endif %}
+
+{# ─────────────────────── executive summary ─────────────────────── #}
+{% if 'summary' in d.sections %}
+<section class="first">
+  <h2>Executive summary</h2>
+
+  <div class="kpis">
+    {% if c.compliance %}
+    <div class="kpi">
+      <div class="v">{{ c.compliance.run.failing }}</div>
+      <div class="k">Checks failing</div>
+    </div>
+    <div class="kpi">
+      <div class="v">{{ c.compliance.run.warning }}</div>
+      <div class="k">Warnings</div>
+    </div>
+    <div class="kpi">
+      <div class="v">{{ c.compliance.run.waived }}</div>
+      <div class="k">Accepted</div>
+    </div>
+    <div class="kpi">
+      <div class="v">{{ c.compliance.run.passing }}</div>
+      <div class="k">Passing</div>
+    </div>
+    {% endif %}
+    {% if c.activity %}
+    <div class="kpi">
+      <div class="v">{{ '{:,}'.format(c.activity.total) }}</div>
+      <div class="k">Events in period</div>
+    </div>
+    <div class="kpi">
+      <div class="v">{{ c.activity.failures }}</div>
+      <div class="k">Failed or denied</div>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if c.compliance %}
+  <p>
+    {{ c.compliance.run.checks }} checks were evaluated against
+    {{ c.compliance.run.devices }} devices.
+    {{ c.compliance.run.failing }} are failing,
+    {{ c.compliance.run.warning }} raised warnings and
+    {{ c.compliance.run.passing }} passed.
+    {% if c.compliance.run.waived %}
+      {{ c.compliance.run.waived }} are covered by an accepted risk and are
+      listed under Accepted risks with their justification.
+    {% endif %}
+    {% if c.compliance.run.errors %}
+      <strong>{{ c.compliance.run.errors }} check(s) could not be evaluated;
+      their result is unknown rather than clean.</strong>
+    {% endif %}
+  </p>
+
+  {% if c.compliance.severity_counts %}
+  <h3>Open findings by severity</h3>
+  <table>
+    <thead><tr><th>Severity</th><th class="num">Findings</th></tr></thead>
+    <tbody>
+      {% for sev in ['critical','high','medium','low','info'] %}
+        {% if c.compliance.severity_counts.get(sev) %}
+        <tr>
+          <td><span class="sev sev-{{ sev }}">{{ sev }}</span></td>
+          <td class="num">{{ c.compliance.severity_counts[sev] }}</td>
+        </tr>
+        {% endif %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% endif %}
+
+  {% if c.compliance and top_findings %}
+  <h3>Most severe open findings</h3>
+  <table>
+    <thead>
+      <tr><th style="width:16mm">Check</th><th style="width:16mm">Severity</th>
+          <th>Finding</th></tr>
+    </thead>
+    <tbody>
+      {% for f in top_findings %}
+      <tr>
+        <td class="mono">{{ f.check_id }}</td>
+        <td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
+        <td>{{ f.message }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{# ──────────────────────── compliance posture ───────────────────── #}
+{% if 'compliance' in d.sections and c.compliance %}
+<section>
+  <h2>Compliance posture</h2>
+  <p>
+    Run {{ c.compliance.run.id }}, triggered {{ c.compliance.run.trigger }} by
+    {{ c.compliance.run.actor }} at {{ c.compliance.run.started_at|dt }}.
+    Rule set <span class="mono">{{ c.compliance.run.checks_version }}</span> —
+    a hash of the check definitions and the policy thresholds together, so two
+    runs are only comparable when this value matches.
+  </p>
+  <table>
+    <thead>
+      <tr><th style="width:16mm">Check</th><th style="width:15mm">Severity</th>
+          <th>Title</th><th style="width:20mm">Result</th>
+          <th class="num" style="width:14mm">Objects</th></tr>
+    </thead>
+    <tbody>
+      {% for g in c.compliance.checks %}
+      <tr>
+        <td class="mono">{{ g.check_id }}</td>
+        <td><span class="sev sev-{{ g.severity }}">{{ g.severity }}</span></td>
+        <td>{{ g.title }}{% if g.tags %}<span class="tags"> · {{ g.tags|join(', ') }}</span>{% endif %}</td>
+        <td class="status">{{ g.status|status_label }}</td>
+        <td class="num">{{ g.rows|length or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{# ───────────────────────── findings by check ───────────────────── #}
+{% if 'findings' in d.sections and c.compliance %}
+<section>
+  <h2>Findings by check</h2>
+  {% set open_checks = c.compliance.checks|selectattr('rows')|list %}
+  {% if not open_checks %}
+    <p class="empty">No check reported a finding in this run.</p>
+  {% endif %}
+  {% for g in open_checks %}
+  <div class="check">
+    <div class="check-head">
+      <span class="sev sev-{{ g.severity }}">{{ g.severity }}</span>
+      <span class="check-id">{{ g.check_id }}</span>
+      <span class="check-title">{{ g.title }}</span>
+      <span class="status muted">· {{ g.status|status_label }}</span>
+    </div>
+    <p class="policy">Policy: {{ g.expected }}{% if g.tags %} · Controls: {{ g.tags|join(', ') }}{% endif %}</p>
+    <table>
+      <thead>
+        <tr><th style="width:18mm">Result</th><th style="width:38mm">Object</th>
+            <th>Detail</th></tr>
+      </thead>
+      <tbody>
+        {% for r in g.rows %}
+        <tr>
+          <td class="status">{{ r.status|status_label }}</td>
+          <td>{{ r.object }}</td>
+          <td>
+            {{ r.message }}
+            {% if r.waiver_id %}
+              <span class="muted">[accepted — see waiver {{ r.waiver_id }}]</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{# ───────────────────────────── waivers ─────────────────────────── #}
+{% if 'waivers' in d.sections %}
+<section>
+  <h2>Accepted risks</h2>
+  <p>
+    A waived finding is a failure somebody has signed for. It stays in this
+    report under its own result rather than being hidden, and it is listed
+    here with the justification, the approver and the expiry. Revoked
+    waivers are retained: who accepted a risk and who later withdrew that
+    acceptance is part of the record.
+  </p>
+  {% if not c.waivers %}
+    <p class="empty">No risks have been accepted.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th style="width:12mm">#</th><th style="width:16mm">Check</th>
+          <th style="width:32mm">Scope</th><th>Justification</th>
+          <th style="width:28mm">Approved</th><th style="width:22mm">State</th></tr>
+    </thead>
+    <tbody>
+      {% for w in c.waivers %}
+      <tr>
+        <td class="num">{{ w.id }}</td>
+        <td class="mono">{{ w.check_id }}</td>
+        <td>{{ w.scope }}</td>
+        <td>
+          {{ w.reason }}
+          {% if w.revoke_reason %}
+            <br><span class="muted">Revoked by {{ w.revoked_by }}: {{ w.revoke_reason }}</span>
+          {% endif %}
+        </td>
+        <td>{{ w.approved_by }}<br><span class="muted">{{ w.approved_at|date }}</span></td>
+        <td>
+          {{ w.state }}
+          {% if w.expires_at %}<br><span class="muted">to {{ w.expires_at|date }}</span>
+          {% elif not w.revoked_at %}<br><span class="muted">no end date</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{# ──────────────────────── activity statistics ──────────────────── #}
+{% if 'activity' in d.sections and c.activity %}
+<section>
+  <h2>Activity statistics</h2>
+  <p>
+    {{ '{:,}'.format(c.activity.total) }} events were recorded in the period,
+    of which {{ c.activity.failures }} were failures or denials.
+  </p>
+
+  <h3>By action</h3>
+  <table>
+    <thead><tr><th>Action</th><th style="width:22mm">Outcome</th>
+               <th class="num" style="width:18mm">Count</th></tr></thead>
+    <tbody>
+      {% for r in c.activity.by_action %}
+      <tr><td class="mono">{{ r.action }}</td><td>{{ r.outcome }}</td>
+          <td class="num">{{ r.count }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>By actor</h3>
+  <table>
+    <thead><tr><th>Actor</th><th style="width:22mm">Type</th>
+               <th class="num" style="width:18mm">Events</th>
+               <th style="width:34mm">Last seen</th></tr></thead>
+    <tbody>
+      {% for r in c.activity.by_actor %}
+      <tr><td>{{ r.actor }}</td><td>{{ r.type }}</td>
+          <td class="num">{{ r.count }}</td><td>{{ r.last_seen|dt }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{# ────────────────────────── privileged actions ─────────────────── #}
+{% if 'privileged' in d.sections and c.privileged is defined %}
+<section>
+  <h2>Privileged actions</h2>
+  <p>
+    Every credential change, account change, shell session, access denial,
+    risk acceptance and audit export in the period, listed in full rather
+    than counted. These are the entries an auditor reads line by line.
+  </p>
+  {% if not c.privileged %}
+    <p class="empty">No privileged actions were recorded in this period.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th class="num" style="width:12mm">Seq</th><th style="width:30mm">When</th>
+          <th style="width:26mm">Actor</th><th style="width:22mm">From</th>
+          <th style="width:34mm">Action</th><th>Object</th>
+          <th style="width:16mm">Outcome</th></tr>
+    </thead>
+    <tbody>
+      {% for e in c.privileged %}
+      <tr>
+        <td class="num">{{ e.seq }}</td>
+        <td>{{ e.occurred_at|dt }}</td>
+        <td>{{ e.actor }}</td>
+        <td class="mono">{{ e.source_ip }}</td>
+        <td class="mono">{{ e.action }}</td>
+        <td>{{ e.object }}</td>
+        <td>{{ e.outcome }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{# ───────────────────────────── attestation ─────────────────────── #}
+<section>
+  <h2>Audit trail attestation</h2>
+  {% set a = d.attestation %}
+  <table>
+    <thead><tr><th style="width:52mm">Measure</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Events in the trail</td><td class="num">{{ '{:,}'.format(a.event_count) }}</td></tr>
+      <tr><td>Chain head</td><td class="num">{{ a.head_seq or '—' }}</td></tr>
+      <tr><td>Chain head hash</td><td class="mono wrap">{{ a.head_hash or '—' }}</td></tr>
+      <tr><td>Chain verification</td>
+          <td><strong>{{ 'VERIFIED' if a.verified else 'FAILED' }}</strong>
+              — {{ '{:,}'.format(a.events_checked) }} rows rehashed</td></tr>
+      {% if not a.verified %}
+      <tr><td>First break</td>
+          <td>seq {{ a.first_break_seq }} — {{ a.first_break_reason }}</td></tr>
+      {% endif %}
+      <tr><td>Anchors published</td>
+          <td>
+            {{ a.anchors.anchors }}
+            {% if a.anchors.ok is true %}— all still present and unchanged
+            {% elif a.anchors.ok is false %}— <strong>one or more do not match</strong>
+            {% else %}— none recorded{% endif %}
+          </td></tr>
+      {% if a.anchors.oldest %}
+      <tr><td>Anchor coverage</td>
+          <td>{{ a.anchors.oldest|dtstr }} to {{ a.anchors.newest|dtstr }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+
+  {% if a.anchors.failures %}
+  <h3>Anchor failures</h3>
+  <table>
+    <thead><tr><th class="num" style="width:18mm">Seq</th><th>Reason</th></tr></thead>
+    <tbody>
+      {% for f in a.anchors.failures %}
+      <tr><td class="num">{{ f.head_seq }}</td><td>{{ f.reason }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <dl class="limits">
+    <dt>What this proves</dt>
+    <dd>{{ a.proves }}</dd>
+    <dt>What it does not prove</dt>
+    <dd>{{ a.does_not_prove }}</dd>
+    {% if a.anchors.note %}
+    <dt>Anchor storage</dt>
+    <dd>{{ a.anchors.note }}</dd>
+    {% endif %}
+  </dl>
+</section>
+
+{# ────────────────────────── device roster ──────────────────────── #}
+{% if 'devices' in d.sections and c.devices is defined %}
+<section>
+  <h2>Appendix: device roster</h2>
+  <p>{{ c.devices|length }} devices in inventory at the time of generation.</p>
+  <table>
+    <thead>
+      <tr><th style="width:26mm">Address</th><th style="width:40mm">Hostname</th>
+          <th style="width:18mm">Type</th><th style="width:22mm">Vendor</th>
+          <th style="width:28mm">Location</th><th style="width:14mm">State</th>
+          <th style="width:12mm">SNMP</th></tr>
+    </thead>
+    <tbody>
+      {% for r in c.devices %}
+      <tr><td class="mono">{{ r.ip }}</td><td>{{ r.hostname }}</td>
+          <td>{{ r.type }}</td><td>{{ r.vendor }}</td><td>{{ r.location }}</td>
+          <td>{{ r.status }}</td><td>{{ r.snmp }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{# ─────────────────────── device estate ─────────────────────── #}
+{# Blank renders as an em-dash here, unlike the spreadsheet formats where it
+   has to be a genuinely empty cell to sort and filter correctly. In a PDF
+   nobody filters, and an empty cell reads as a layout fault rather than as
+   a statement that nothing is on file. #}
+{% if 'estate_summary' in d.sections and c.estate_summary %}
+<section class="first">
+  <h2>Estate summary</h2>
+  <p>
+    {{ '{:,}'.format(c.estate_summary.in_this_report) }} device{{ '' if c.estate_summary.in_this_report == 1 else 's' }}
+    {% if c.estate_summary.filtered %}
+      matching the filters below, of {{ '{:,}'.format(c.estate_summary.total_on_record) }} on record.
+    {% else %}
+      — the whole estate on record.
+    {% endif %}
+  </p>
+
+  {% if c.estate_summary.filtered %}
+  <table>
+    <thead><tr><th style="width:40mm">Filter</th><th>Value</th></tr></thead>
+    <tbody>
+      {% for f in c.estate_summary.filters %}
+      <tr><td>{{ f.filter }}</td><td>{{ f.value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if c.estate_summary.truncated %}
+  <div class="callout">
+    This report lists {{ '{:,}'.format(c.estate_summary.rows_included) }} of
+    {{ '{:,}'.format(c.estate_summary.in_this_report) }} matching devices. The
+    count above is the true total; the roster below is capped.
+  </div>
+  {% endif %}
+
+  <h3>What is on file</h3>
+  <table>
+    <thead>
+      <tr><th style="width:52mm">Field</th>
+          <th style="width:26mm">Recorded</th>
+          <th style="width:26mm">Not recorded</th>
+          <th>Of</th></tr>
+    </thead>
+    <tbody>
+      {% for g in c.estate_summary.gaps %}
+      <tr><td>{{ g.field|replace('No ', '')|capitalize }}</td>
+          <td>{{ '{:,}'.format(g.recorded) }}</td>
+          <td>{{ '{:,}'.format(g.missing) }}</td>
+          <td>{{ '{:,}'.format(g.of) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="callout">{{ c.estate_summary.note }}</div>
+</section>
+{% endif %}
+
+{% if 'estate_availability' in d.sections and c.estate_availability %}
+{% set a = c.estate_availability %}
+<section>
+  <h2>Availability and uptime</h2>
+  <p>
+    Measured from {{ a.window_start|dt }} to {{ a.window_end|dt }}
+    ({{ a.measured_seconds|dur }}), from recorded state changes.
+  </p>
+  {% if a.window_clipped %}
+  <div class="callout">
+    A {{ a.window_days }}-day window was requested, but state changes have
+    only been recorded since {{ a.recording_since|dt }}
+    ({{ a.measured_seconds|dur }} ago). Every figure below covers that
+    shorter period. Reachability before then was never written down and
+    cannot be reconstructed.
+  </div>
+  {% endif %}
+
+  <table>
+    <thead><tr><th style="width:62mm">Measure</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Recording began</td><td>{{ a.recording_since|dt if a.recording_since else 'never' }}</td></tr>
+      <tr><td>Observed period</td>
+          <td>{{ a.observed_seconds|dur }} of {{ a.total_seconds|dur }} measured</td></tr>
+      <tr><td>Not observed</td>
+          <td>{{ a.unobserved_seconds|dur }}{% if a.gaps %} across
+              {{ a.gaps|length }} gap{{ '' if a.gaps|length == 1 else 's' }}{% endif %}</td></tr>
+      <tr><td>Devices with evidence</td><td>{{ a.devices_with_evidence }}</td></tr>
+      <tr><td>Devices without evidence</td><td>{{ a.devices_without_evidence }}</td></tr>
+      <tr><td>Mean availability</td>
+          <td>{% if a.mean_availability_pct is not none %}{{ a.mean_availability_pct }}%{% else %}not measurable{% endif %}</td></tr>
+      <tr><td>Devices with no downtime</td><td>{{ a.fully_available }}</td></tr>
+      <tr><td>Outages recorded</td><td>{{ a.total_outages }}</td></tr>
+      <tr><td>Total downtime</td><td>{{ a.total_down_seconds|dur }}</td></tr>
+    </tbody>
+  </table>
+
+  {% if a.reliability %}
+  {% set r = a.reliability %}
+  <h3>Mean time to failure, repair and between failures</h3>
+  <table>
+    <thead><tr><th style="width:62mm">Measure</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Failures in the window</td>
+          <td>{{ r.failures }}{% if r.failures_ongoing %}, of which
+              {{ r.failures_ongoing }} still open{% endif %}</td></tr>
+      <tr><td>Failures repaired</td><td>{{ r.failures_repaired }}</td></tr>
+      <tr><td>MTTF (mean time to failure)</td>
+          <td>{% if r.mttf_seconds is not none %}{{ r.mttf_seconds|dur }}{% else %}not defined &mdash; no failure recorded{% endif %}</td></tr>
+      <tr><td>MTTR (mean time to repair)</td>
+          <td>{% if r.mttr_seconds is not none %}{{ r.mttr_seconds|dur }}{% else %}not defined &mdash; nothing repaired in the window{% endif %}</td></tr>
+      <tr><td>MTBF (mean time between failures)</td>
+          <td>{% if r.mtbf_seconds is not none %}{{ r.mtbf_seconds|dur }}{% else %}not defined{% endif %}</td></tr>
+      <tr><td>Availability, MTTF/MTBF</td>
+          <td>{% if r.availability_pct is not none %}{{ r.availability_pct }}%{% else %}not derivable{% endif %}</td></tr>
+      {% if r.failures_repaired %}
+      <tr><td>Longest repair</td><td>{{ r.longest_repair_seconds|dur }}</td></tr>
+      <tr><td>Shortest repair</td><td>{{ r.shortest_repair_seconds|dur }}</td></tr>
+      {% endif %}
+      <tr><td>Devices measured</td><td>{{ r.devices_measured }}</td></tr>
+    </tbody>
+  </table>
+  <div class="callout">{{ a.reliability_note }}</div>
+  {% endif %}
+
+  {% if a.trend and a.trend.buckets %}
+  <h3>Availability over the period</h3>
+  <table>
+    <thead>
+      <tr><th style="width:40mm">Period</th><th style="width:38mm">Availability</th>
+          <th style="width:20mm">Downtime</th><th style="width:16mm">Outages</th>
+          <th style="width:16mm">Devices</th><th>Not observed</th></tr>
+    </thead>
+    <tbody>
+      {% for b in a.trend.buckets %}
+      <tr><td>{{ b.from|dt }}</td>
+          <td>{% if b.availability_pct is not none %}
+                <span class="bar"><span class="bar-fill" style="width:{{ b.availability_pct }}%"></span></span>
+                {{ b.availability_pct }}%
+              {% else %}no evidence{% endif %}</td>
+          <td>{{ b.down_seconds|dur }}</td>
+          <td>{{ b.outages }}</td>
+          <td>{{ b.devices_with_evidence }}</td>
+          <td>{% if b.unobserved_seconds %}{{ b.unobserved_seconds|dur }}{% else %}&mdash;{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="callout">{{ a.trend_note }}</div>
+  {% endif %}
+
+  {% if a.reported_uptime %}
+  {% set u = a.reported_uptime %}
+  <h3>Uptime reported by the devices</h3>
+  <table>
+    <thead><tr><th style="width:62mm">Measure</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Devices reporting uptime</td>
+          <td>{{ u.devices_reporting }} of {{ u.devices_total }}</td></tr>
+      <tr><td>Devices not reporting</td><td>{{ u.devices_not_reporting }}</td></tr>
+      <tr><td>Median uptime</td>
+          <td>{% if u.median_uptime_seconds is not none %}{{ u.median_uptime_seconds|dur }}{% else %}&mdash;{% endif %}</td></tr>
+      <tr><td>Shortest uptime</td>
+          <td>{% if u.shortest_uptime_seconds is not none %}{{ u.shortest_uptime_seconds|dur }}{% else %}&mdash;{% endif %}</td></tr>
+      <tr><td>Longest uptime</td>
+          <td>{% if u.longest_uptime_seconds is not none %}{{ u.longest_uptime_seconds|dur }}{% else %}&mdash;{% endif %}</td></tr>
+      <tr><td>Reboots inside the window</td><td>{{ u.reboots_in_window }}</td></tr>
+    </tbody>
+  </table>
+  {% if u.near_counter_wrap %}
+  <div class="callout">
+    {{ u.near_counter_wrap }} device{{ '' if u.near_counter_wrap == 1 else 's' }}
+    report an uptime within two weeks of {{ u.wrap_days }} days. The SNMP
+    counter is 32-bit and wraps at that point, after which the device
+    reports a short uptime without having rebooted. Treat a sudden drop
+    from that figure as a counter wrap until a reboot is confirmed.
+  </div>
+  {% endif %}
+  {% if u.reboots %}
+  <h3>Reboots detected</h3>
+  <p class="muted">
+    Inferred from the reported uptime, so these include restarts that
+    finished between two polls and never appeared in the outage log.
+  </p>
+  <table>
+    <thead>
+      <tr><th style="width:44mm">Device</th><th style="width:28mm">Address</th>
+          <th style="width:44mm">Booted</th><th>Up since</th></tr>
+    </thead>
+    <tbody>
+      {% for b in u.reboots[:25] %}
+      <tr><td>{{ b.name }}</td><td class="mono">{{ b.ip }}</td>
+          <td>{{ b.booted_at|dt }}</td><td>{{ b.uptime_seconds|dur }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if u.reboots|length > 25 %}
+  <p class="muted">
+    {{ u.reboots|length - 25 }} further reboot{{ '' if u.reboots|length - 25 == 1 else 's' }}
+    not listed here. The CSV and workbook exports carry all of them.
+  </p>
+  {% endif %}
+  {% endif %}
+  <div class="callout">{{ a.reported_uptime_note }}</div>
+  {% endif %}
+
+  {% if a.gaps %}
+  <h3>Periods not observed</h3>
+  <p class="muted">
+    The poller was not running. These are excluded from every figure above
+    rather than counted as downtime.
+  </p>
+  <table>
+    <thead><tr><th style="width:44mm">From</th><th style="width:44mm">To</th><th>Duration</th></tr></thead>
+    <tbody>
+      {% for g in a.gaps %}
+      <tr><td>{{ g.from|dt }}</td><td>{{ g.to|dt }}</td><td>{{ g.seconds|dur }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if a.worst %}
+  <h3>Least available devices</h3>
+  <table>
+    <thead>
+      <tr><th style="width:38mm">Device</th><th style="width:24mm">Address</th>
+          <th style="width:20mm">Available</th><th style="width:20mm">Downtime</th>
+          <th style="width:16mm">Outages</th><th>Longest</th></tr>
+    </thead>
+    <tbody>
+      {% for w in a.worst %}
+      <tr><td>{{ w.name }}</td>
+          <td class="mono">{{ w.ip }}</td>
+          <td>{{ w.availability_pct }}%</td>
+          <td>{{ w.down_seconds|dur }}</td>
+          <td>{{ w.outages }}</td>
+          <td>{{ w.longest_outage_seconds|dur }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <div class="callout">{{ a.note }}</div>
+</section>
+{% endif %}
+
+{% if 'estate_outages' in d.sections and c.estate_outages %}
+<section>
+  <h2>Outage log</h2>
+  <p>
+    Every period a device was unreachable that overlaps the reporting
+    window, newest first. This is the evidence behind the percentages above.
+  </p>
+  <table>
+    <thead>
+      <tr><th style="width:38mm">Device</th><th style="width:24mm">Address</th>
+          <th style="width:36mm">Went down</th><th style="width:36mm">Recovered</th>
+          <th>Duration</th></tr>
+    </thead>
+    <tbody>
+      {% for o in c.estate_outages %}
+      <tr><td>{{ o.name }}</td>
+          <td class="mono">{{ o.ip }}</td>
+          <td>{{ o.went_down|dt }}</td>
+          <td>{% if o.ongoing %}<strong>still down</strong>{% else %}{{ o.recovered|dt }}{% endif %}</td>
+          <td>{{ o.seconds|dur }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if 'estate_roster' in d.sections and c.estate_roster is not none %}
+<section>
+  <h2>Device roster</h2>
+  <table>
+    <thead>
+      <tr><th style="width:24mm">Address</th><th style="width:34mm">Hostname</th>
+          <th style="width:20mm">Vendor</th><th style="width:18mm">Model</th>
+          <th style="width:16mm">Type</th><th style="width:14mm">State</th>
+          <th style="width:12mm">SNMP</th><th style="width:16mm">Alerts</th>
+          <th style="width:20mm">Last polled</th></tr>
+    </thead>
+    <tbody>
+      {% for r in c.estate_roster %}
+      <tr><td class="mono">{{ r.ip }}</td>
+          <td>{{ r.hostname or '—' }}</td>
+          <td>{{ r.vendor or '—' }}</td>
+          <td>{{ r.model or '—' }}</td>
+          <td>{{ r.type or '—' }}</td>
+          <td>{{ r.status }}</td>
+          <td>{{ r.snmp }}</td>
+          <td>{% if r.open_alerts %}{{ r.open_alerts }} {{ r.worst_severity }}{% else %}none{% endif %}</td>
+          <td>{{ r.last_metric_at|dt if r.last_metric_at else 'never' }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+
+{% if 'estate_devices' in d.sections and c.estate_devices and c.estate_devices.blocks %}
+<section>
+  <h2>Per-device detail</h2>
+  <p>{{ c.estate_devices.order }}</p>
+  {% if c.estate_devices.truncated %}
+  <div class="callout">
+    Detailing {{ '{:,}'.format(c.estate_devices.included) }} of
+    {{ '{:,}'.format(c.estate_devices.of) }} devices. Every device appears in
+    the roster above, and the CSV and spreadsheet exports of this report
+    carry the full detail for all of them.
+  </div>
+  {% endif %}
+
+  {% for b in c.estate_devices.blocks %}
+  <div class="device-block">
+    {# Most devices have no hostname, so the fallback would print the
+       address twice. Only qualify the heading when it adds something. #}
+    <h3>{{ b.hostname or b.ip }}
+      <span class="muted">{% if b.hostname %}· {{ b.ip }} {% endif %}· {{ b.status|status_label }}</span>
+    </h3>
+    <table>
+      <tbody>
+        <tr><td style="width:30mm">Vendor / model</td>
+            <td>{{ b.vendor or '—' }} / {{ b.model or '—' }}</td>
+            <td style="width:30mm">Operating system</td>
+            <td>{{ b.os or '—' }}</td></tr>
+        <tr><td>Role</td><td>{{ b.type or 'unclassified' }}</td>
+            <td>Location</td><td>{{ b.location or '—' }}</td></tr>
+        <tr><td>Reachability</td><td>{{ b.status }}{% if b.state_since %} since {{ b.state_since|dt }}{% endif %}</td>
+            <td>SNMP</td><td>{{ b.snmp }}</td></tr>
+        <tr><td>Availability</td>
+            <td>{% if b.evidence %}{{ b.availability_pct }}% · {{ b.down_seconds|dur }} down ·
+                {{ b.outages }} outage{{ '' if b.outages == 1 else 's' }}
+                {% else %}no state change recorded in the window{% endif %}</td>
+            <td>Longest outage</td>
+            <td>{% if b.evidence %}{{ b.longest_outage_seconds|dur }}{% else %}—{% endif %}</td></tr>
+        <tr><td>Open alerts</td>
+            <td>{% if b.open_alerts %}{{ b.open_alerts }} ({{ b.worst_severity }}){% else %}none{% endif %}</td>
+            <td>Last polled</td>
+            <td>{{ b.last_metric_at|dt if b.last_metric_at else 'never' }}</td></tr>
+        <tr><td>Software recorded</td><td>{{ b.software_count }}</td>
+            <td>Topology links</td><td>{{ b.link_count }}</td></tr>
+        <tr><td>First recorded</td><td>{{ b.first_seen|dt }}</td>
+            <td>Record changed</td><td>{{ b.last_changed|dt }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{# ─────────────────────── one device ─────────────────────── #}
+{% if 'device_identity' in d.sections and c.device_identity %}
+<section class="first">
+  <h2>Identity and reachability</h2>
+  <table>
+    <thead><tr><th style="width:48mm">Field</th><th>Recorded value</th></tr></thead>
+    <tbody>
+      <tr><td>IP address</td><td class="mono">{{ c.device_identity.ip }}</td></tr>
+      {% if c.device_identity.display_name %}<tr><td>Display name</td><td>{{ c.device_identity.display_name }}</td></tr>{% endif %}
+      <tr><td>Hostname</td><td>{{ c.device_identity.hostname or '—' }}</td></tr>
+      <tr><td>Vendor</td><td>{{ c.device_identity.vendor or '—' }}</td></tr>
+      <tr><td>Model</td><td>{{ c.device_identity.model or '—' }}</td></tr>
+      <tr><td>Operating system</td><td>{{ c.device_identity.os or '—' }}</td></tr>
+      <tr><td>Device type</td><td>{{ c.device_identity.type or '—' }}</td></tr>
+      <tr><td>Location</td><td>{{ c.device_identity.location or '—' }}</td></tr>
+      <tr><td>Reachability</td><td>{{ c.device_identity.status }}</td></tr>
+      <tr><td>SNMP</td><td>{{ c.device_identity.snmp }}</td></tr>
+      <tr><td>First recorded</td><td>{{ c.device_identity.first_seen|dt }}</td></tr>
+      <tr><td>Record last changed</td><td>{{ c.device_identity.last_changed|dt }}</td></tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    {{ c.device_identity.fields_recorded }} of
+    {{ c.device_identity.fields_tracked }} identity fields have a value on
+    file. An em-dash means no value has ever been recorded for that field.
+    This is a count of what is recorded, not an assessment of it.
+  </div>
+</section>
+{% endif %}
+
+{% if 'device_monitoring' in d.sections and c.device_monitoring %}
+<section>
+  <h2>Monitoring and alerts</h2>
+  <table>
+    <thead><tr><th style="width:48mm">Field</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Currently polled</td>
+          <td>{{ 'Yes' if c.device_monitoring.polled else 'No' }}
+              (window: last {{ c.device_monitoring.window_hours }} hours)</td></tr>
+      <tr><td>Last datapoint</td>
+          <td>{{ c.device_monitoring.last_metric_at|dt if c.device_monitoring.last_metric_at else 'Never polled' }}</td></tr>
+      <tr><td>Series collected</td><td>{{ c.device_monitoring.series_total }}</td></tr>
+      <tr><td>Open alerts</td>
+          <td>{{ c.device_monitoring.open_alerts }}
+              ({{ c.device_monitoring.open_critical }} critical,
+               {{ c.device_monitoring.open_warning }} warning)</td></tr>
+      <tr><td>Resolved alerts</td><td>{{ c.device_monitoring.resolved_alerts }}</td></tr>
+    </tbody>
+  </table>
+
+  {% if c.device_monitoring.metrics %}
+  <h3>Metrics collected</h3>
+  <table>
+    <thead><tr><th style="width:48mm">Metric</th><th style="width:18mm">Series</th>
+               <th style="width:28mm">Latest</th><th>Collected</th></tr></thead>
+    <tbody>
+      {% for m in c.device_monitoring.metrics %}
+      <tr><td>{{ m.metric }}</td><td>{{ m.series }}</td>
+          {# Withheld, with the reason in the cell: one interface's counter
+             is not the device's value. #}
+          <td>{% if m.last_value is not none %}{{ m.last_value }}{% else %}—{% endif %}</td>
+          <td>{{ m.last_at|dt }}{% if m.value_note %} <span class="tags">· {{ m.value_note }}</span>{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if c.device_monitoring.alerts %}
+  <h3>Alerts</h3>
+  <table>
+    <thead><tr><th style="width:18mm">Severity</th><th>Message</th>
+               <th style="width:28mm">Triggered</th><th style="width:22mm">Open for</th></tr></thead>
+    <tbody>
+      {% for a in c.device_monitoring.alerts %}
+      <tr><td>{{ a.severity }}</td><td>{{ a.message }}</td>
+          <td>{{ a.triggered_at|dt }}</td>
+          <td>{% if a.age_hours is not none %}{{ a.age_hours }} h{% if a.resolved_at %} (resolved){% endif %}{% else %}—{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'device_software' in d.sections and c.device_software %}
+<section>
+  <h2>Installed software</h2>
+  {% if c.device_software.count == 0 %}
+  <div class="callout">
+    No package list has been collected from this device. That is a statement
+    about collection, not about what is installed.
+  </div>
+  {% else %}
+  <p>{{ '{:,}'.format(c.device_software.count) }} package{{ '' if c.device_software.count == 1 else 's' }}
+     recorded{% if c.device_software.last_discovered_at %}, last collected {{ c.device_software.last_discovered_at|dt }}{% endif %}.
+     {% if c.device_software.truncated %}
+     This report lists the first {{ '{:,}'.format(c.device_software.entries|length) }}.
+     {% endif %}
+  </p>
+  <table>
+    <thead><tr><th>Package</th><th style="width:30mm">Discovered</th></tr></thead>
+    <tbody>
+      {% for e in c.device_software.entries %}
+      <tr><td>{{ e.name }}</td><td>{{ e.discovered_at|dt }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'device_topology' in d.sections and c.device_topology %}
+<section>
+  <h2>Topology</h2>
+  {% if not c.device_topology.neighbours %}
+  <div class="callout">
+    No link has been recorded between this device and any other.
+  </div>
+  {% else %}
+  <p>{{ c.device_topology.link_count }} link{{ '' if c.device_topology.link_count == 1 else 's' }} recorded.</p>
+  <table>
+    <thead><tr><th style="width:30mm">Neighbour</th><th style="width:40mm">Hostname</th>
+               <th style="width:26mm">This end</th><th style="width:26mm">Far end</th>
+               <th style="width:20mm">Source</th><th>Direction</th></tr></thead>
+    <tbody>
+      {% for n in c.device_topology.neighbours %}
+      <tr><td class="mono">{{ n.ip }}</td><td>{{ n.hostname or '—' }}</td>
+          <td>{{ n.local_interface or '—' }}</td>
+          <td>{{ n.remote_interface or '—' }}</td>
+          <td>{{ n.link_type }}</td><td>{{ n.direction }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'device_history' in d.sections and c.device_history %}
+<section>
+  <h2>Change history</h2>
+  {% if c.device_history.predates_trail %}
+  <div class="callout">
+    This device was recorded before the audit trail was switched on, so the
+    history below starts from that point and cannot be complete for it.
+  </div>
+  {% endif %}
+  {% if not c.device_history.events %}
+  <p>No change has been recorded against this device since the trail started.</p>
+  {% else %}
+  <table>
+    <thead><tr><th style="width:14mm">Seq</th><th style="width:30mm">When</th>
+               <th style="width:26mm">Actor</th><th style="width:24mm">From</th>
+               <th>Action</th><th style="width:18mm">Outcome</th></tr></thead>
+    <tbody>
+      {% for e in c.device_history.events %}
+      <tr><td class="mono">{{ e.seq }}</td><td>{{ e.occurred_at|dt }}</td>
+          <td>{{ e.actor }}</td><td class="mono">{{ e.source_ip }}</td>
+          <td>{{ e.action }}</td><td>{{ e.outcome }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+</body>
+</html>

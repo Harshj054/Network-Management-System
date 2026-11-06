@@ -1,0 +1,1928 @@
+@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap');
+
+/* ── Dark Theme — Neutral black, lifted for luminance ──────────────────────
+   The surface ramp is deliberately wider than a pure #0e0e0e stack: every
+   level is separated by a visible luminance step so cards read as surfaces
+   instead of dissolving into the page.
+   The ramp is strictly achromatic (R=G=B). Any warm tint here mixes with the
+   orange accent and the whole UI turns brown — black stays black, and the
+   orange is confined to accent elements that are meant to be orange.
+   Status hues are saturated, not pastel — the previous mint/pink pair cleared
+   contrast easily but read as washed out next to a vivid accent.            */
+:root, [data-theme="dark"] {
+  --bg-base: #111111;
+  --bg-surface: #1A1A1A;
+  --bg-elevated: #232323;
+  --bg-hover: #2E2E2E;
+  --border: #3A3A3A;         /* 1.53:1 on a card — visible, not heavy */
+  --border-subtle: #282828;
+  --text-primary: #F5F5F5;   /* 16.0:1 */
+  --text-secondary: #BBBBBB; /*  9.1:1 */
+  --text-muted: #969696;     /*  5.9:1 on a card, 4.6:1 on a hovered row */
+  --accent: #FF6B2B;
+  /* Kept low on purpose. Orange over black composites to brown at any real
+     opacity (0.16 lands on #3f271d), so the tint stays faint and the identity
+     is carried by the bright accent text and dot sitting on top of it. */
+  --accent-dim: rgba(255,107,43,0.10);
+  --accent-hover: #FF8A55;
+  /* Accent used AS TEXT: the tint above the identity orange, so links and
+     active tabs stay legible on the lifted surfaces (7.1:1). */
+  --accent-text: #FF8552;
+  /* Background for solid accent controls. Full-brightness orange in BOTH
+     themes now — see --on-accent for why that became possible. */
+  --accent-solid: #FF6B2B;
+  /* Ink for text sitting ON a solid accent fill. White on #FF6B2B is 2.8:1
+     and always failed AA; this dark ink is 6.3:1, which lets the button keep
+     the full-brightness identity orange instead of being darkened to carry
+     white text. */
+  --on-accent: #2A0F03;
+  --accent-glow: rgba(255,107,43,0.35);
+  /* Ink for text sitting ON a solid --danger fill (danger is a light coral). */
+  --on-danger: #3A1512;
+  --success: #5BE49B;
+  --success-dim: rgba(91,228,155,0.16);
+  --danger: #FF7A70;
+  --danger-dim: rgba(255,122,112,0.16);
+  --warning: #FFC53D;
+  --warning-dim: rgba(255,197,61,0.15);
+  --sidebar-bg: #161616;
+  --sidebar-hover: #232323;
+  --sidebar-active: rgba(255,107,43,0.12);  /* plus the solid 3px accent bar */
+  --modal-overlay: rgba(0,0,0,0.72);
+  --input-bg: #161616;
+  --chart-grid: #2E2E2E;
+  --shadow: 0 4px 24px rgba(0,0,0,0.6);
+  /* Flat, untinted ground. An orange wash over black reads as brown, so the
+     page carries no accent colour at all — luminance comes from the ramp. */
+  --gradient-bg: #111111;
+  --card-glow: rgba(255,107,43,0.10);
+  /* Top-edge highlight on cards — the cheapest way to make a dark surface
+     read as lit rather than painted. */
+  --surface-hi: rgba(255,255,255,0.055);
+  --plum: #A78BFA;           /* memory series — was a muted #5B4B7A */
+  /* Traffic series. Chosen against #1A1A1A with the palette validator, not
+     by eye: OKLCH L inside the dark band, chroma above the gray floor, and
+     a deuteranope separation of ΔE 13.3 (22.2 for normal vision) so the two
+     directions stay distinct for red-green colour blindness. Direction is
+     also carried by the ↓/↑ glyphs in the legend, so colour is never the
+     only thing telling them apart. */
+  --series-rx: #2BA8A0;      /* inbound  */
+  --series-tx: #9B7BF0;      /* outbound */
+  --rose-gold: #D9A58F;
+  --frosted-lilac: #DCCEF6;
+}
+
+/* ── Light Theme — Clean console greys, orange accent retained ─────────────
+   Surfaces stay achromatic on purpose: the only saturated colour on screen
+   should be status and the accent. Brightness here comes from crisper
+   surface separation and a full-strength accent, NOT from lightening text —
+   light theme has almost no headroom left on status text, which must stay
+   dark enough to clear 4.5:1 on its own tinted badge fill.                  */
+[data-theme="light"] {
+  /* Warm paper, not cream.
+     The previous palette put pure-white cards on #F3F4F6 — 1.10:1 apart, so
+     the page read as one bright sheet and the cards had no edge of their own.
+     Two changes: drop every large surface below white to kill the glare, and
+     widen the gap between ground and card so a card looks like a card.
+     The hue sits around 35-40deg at very low chroma — just enough warmth to
+     stop the grey fighting the orange, and far short of cream, which would
+     tint the amber warnings this console depends on. Every foreground below
+     was solved against the DARKEST surface (--bg-hover), so all body text
+     clears WCAG AA 4.5:1 on all four surfaces, not just on a card. */
+  --bg-base: #E9E6E1;       /* page ground — 79.4 lum, was 90.4 */
+  --bg-surface: #FAF9F7;    /* cards, tables, modals — 94.8 lum, was 100 */
+  --bg-elevated: #F2F0EC;   /* controls on a card: th, toolbar, menu */
+  --bg-hover: #E5E1DA;      /* darkest surface; the contrast floor */
+  --border: #CAC3B8;        /* 1.66:1 on a card — was 1.51:1 and too faint */
+  --border-subtle: #E0DBD2;
+  --text-primary: #1A1815;  /* 13.6:1 worst case */
+  --text-secondary: #55524C;/*  6.0:1 worst case */
+  --text-muted: #65635C;    /*  4.6:1 worst case — AA on every surface */
+  --accent: #FF6B2B;        /* identity: fills, dots, borders, focus rings */
+  --accent-dim: rgba(255,107,43,0.13);
+  --accent-hover: #F05A16;
+  --accent-text: #AF3D0B;   /*  4.6:1 worst case — accent used AS TEXT */
+  --accent-solid: #FF6B2B;
+  --on-accent: #2A0F03;     /* 6.3:1 on the orange fill */
+  --accent-glow: rgba(255,107,43,0.30);
+  --on-danger: #FFFFFF;     /* light theme danger is dark, so white ink */
+  --success: #0A7042;
+  --success-dim: rgba(10,112,66,0.13);
+  --danger: #B93019;
+  --danger-dim: rgba(185,48,25,0.13);
+  --warning: #8F4B03;
+  --warning-dim: rgba(143,75,3,0.13);
+  --sidebar-bg: rgba(250,249,247,0.88);
+  --sidebar-hover: #E5E1DA;
+  --modal-overlay: rgba(26,24,21,0.45);
+  --input-bg: #FDFCFB;      /* a shade above the card, so a writable field lifts */
+  --chart-grid: #E0DBD2;
+  --shadow: 0 4px 24px rgba(60,50,38,0.09);
+  --gradient-bg: #E9E6E1;
+  --card-glow: rgba(255,107,43,0.10);
+  /* Now that cards are not white this earns its keep: a hairline top edge
+     lifts a card off the ground, which matters more here than it did when
+     the two were 3% apart. */
+  --surface-hi: rgba(255,255,255,0.75);
+  --plum: #6D28D9;
+  /* Same two roles re-stepped for the light surface rather than flipped:
+     teal loses too much chroma at this lightness and reads gray, so inbound
+     moves to a cyan that clears the floor. Validated against #FAF9F7. */
+  --series-rx: #0B7A9E;
+  --series-tx: #6D28D9;
+  --rose-gold: #9E5C45;
+  --frosted-lilac: #6B4DAF;
+}
+
+/* ── Structural design tokens (theme-independent) ──────────────────────────
+   Colours above are the product identity and are intentionally untouched.
+   The tokens below standardise geometry, elevation and typography so every
+   surface in the application is built from the same vocabulary.          */
+:root {
+  /* Radii */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 14px;
+  --r-pill: 999px;
+
+  /* Elevation — restrained. On dark the lift comes mostly from --surface-hi
+     and the border, since a shadow on near-black is nearly invisible. */
+  --elev-1: 0 1px 2px rgba(0,0,0,0.22);
+  --elev-2: 0 3px 10px rgba(0,0,0,0.28);
+  --elev-3: 0 10px 32px rgba(0,0,0,0.40);
+
+  /* Spacing scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Layout */
+  --page-max: 1600px;
+  --rail-w: 60px;
+  --rail-w-open: 232px;
+
+  /* Control geometry */
+  --ctl-h-sm: 28px;
+  --ctl-h-md: 34px;
+  --ctl-h-lg: 40px;
+
+  /* Motion */
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Focus ring */
+  --focus-ring: 0 0 0 2px var(--bg-base), 0 0 0 4px var(--accent);
+}
+
+[data-theme="light"] {
+  /* Warm-tinted and a touch stronger: on a near-white page a cool grey
+     shadow goes blue, and the cards need more lift now that they sit closer
+     in tone to the ground. */
+  --elev-1: 0 1px 2px rgba(60,50,38,0.07);
+  --elev-2: 0 3px 10px rgba(60,50,38,0.10);
+  --elev-3: 0 10px 32px rgba(60,50,38,0.16);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--r-pill);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--text-muted); background-clip: content-box; }
+
+body {
+  margin: 0;
+  font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+  background: var(--gradient-bg);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.4s ease, color 0.3s ease;
+  min-height: 100vh;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+code, .font-mono {
+  font-family: 'Fira Code', ui-monospace, monospace !important;
+}
+
+/* ── Theme-aware utility classes ── */
+.t-bg { background: var(--bg-base); }
+.t-surface { background: var(--bg-surface); }
+.t-elevated { background: var(--bg-elevated); }
+.t-hover:hover { background: var(--bg-hover); }
+.t-border { border-color: var(--border); }
+.t-border-subtle { border-color: var(--border-subtle); }
+.t-text { color: var(--text-primary); }
+.t-text-2 { color: var(--text-secondary); }
+.t-text-3 { color: var(--text-muted); }
+.t-accent { color: var(--accent-text); }
+.t-input { background: var(--input-bg); border-color: var(--border); color: var(--text-primary); }
+.t-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-dim); }
+.t-input::placeholder { color: var(--text-muted); }
+
+/* ── Animations ── */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes slide-right {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+@keyframes scale-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.anim-fade-up { animation: fade-up 0.4s ease-out both; }
+.anim-fade-in { animation: fade-in 0.3s ease-out both; }
+.anim-slide-right { animation: slide-right 0.3s ease-out both; }
+.anim-scale-in { animation: scale-in 0.2s ease-out both; }
+.anim-pulse { animation: pulse-soft 2s ease-in-out infinite; }
+
+.anim-stagger > *:nth-child(1) { animation-delay: 0.04s; }
+.anim-stagger > *:nth-child(2) { animation-delay: 0.08s; }
+.anim-stagger > *:nth-child(3) { animation-delay: 0.12s; }
+.anim-stagger > *:nth-child(4) { animation-delay: 0.16s; }
+.anim-stagger > *:nth-child(5) { animation-delay: 0.20s; }
+.anim-stagger > *:nth-child(6) { animation-delay: 0.24s; }
+
+/* ── Surface primitives ───────────────────────────────────────────────────
+   Cards are quiet by default. Emphasis comes from typography and status
+   colour, not from motion or glow — an operator stares at these all day. */
+.card-glass {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-1), inset 0 1px 0 var(--surface-hi);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+/* Only cards that are genuinely actionable react to the pointer. */
+.card-glass.is-interactive { cursor: pointer; }
+.card-glass.is-interactive:hover {
+  border-color: var(--accent);
+  box-shadow: var(--elev-2), inset 0 1px 0 var(--surface-hi);
+}
+.card-glass.is-interactive:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--elev-2), inset 0 1px 0 var(--surface-hi);
+}
+
+/* ── Table card ── */
+.card-table {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-1), inset 0 1px 0 var(--surface-hi);
+}
+
+.row-hover { transition: background-color var(--dur-fast) var(--ease); }
+.row-hover:hover { background: var(--bg-hover); }
+
+/* ── ReactFlow theme overrides ── */
+.react-flow__controls-button {
+  background: var(--bg-elevated) !important;
+  border-bottom: 1px solid var(--border) !important;
+  color: var(--text-secondary) !important;
+  fill: var(--text-secondary) !important;
+}
+.react-flow__controls-button:hover {
+  background: var(--bg-hover) !important;
+  color: var(--accent-text) !important;
+  fill: var(--accent-text) !important;
+}
+.react-flow__controls-button svg { fill: currentColor !important; }
+.react-flow__edge-text { fill: var(--text-secondary) !important; font-family: 'Fira Code', monospace; }
+.react-flow__edge-textbg { fill: var(--bg-surface) !important; }
+.react-flow__attribution { display: none; }
+.react-flow__node:focus, .react-flow__node:focus-visible { outline: none !important; }
+.react-flow__handle { border: 1.5px solid var(--bg-elevated) !important; }
+*:fullscreen { background: var(--gradient-bg) !important; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   ENTERPRISE DESIGN SYSTEM
+   Shared primitives so every page is assembled from the same parts.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Typography scale ──────────────────────────────────────────────────── */
+.ui-page-title {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin: 0;
+}
+.ui-page-subtitle {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  margin: 3px 0 0;
+}
+.ui-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  margin: 0;
+}
+/* Small all-caps eyebrow used for card/panel headings */
+.ui-eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin: 0;
+}
+.ui-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.ui-label .req { color: var(--accent-text); margin-left: 2px; }
+.ui-help { font-size: 11px; line-height: 1.4; color: var(--text-muted); margin-top: 5px; }
+.ui-error-text { font-size: 11.5px; line-height: 1.4; color: var(--danger); margin-top: 5px; }
+.ui-meta { font-size: 11px; color: var(--text-muted); }
+.ui-num { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum'; }
+
+/* ── Focus visibility (keyboard users only) ────────────────────────────── */
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+.ui-btn:focus-visible,
+.ui-input:focus-visible,
+.ui-icon-btn:focus-visible { outline-offset: 1px; }
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: var(--ctl-h-md);
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease),
+              opacity var(--dur-fast) var(--ease);
+}
+.ui-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ui-btn-sm { height: var(--ctl-h-sm); padding: 0 10px; font-size: 12px; gap: 5px; }
+.ui-btn-lg { height: var(--ctl-h-lg); padding: 0 18px; font-size: 13.5px; }
+.ui-btn-block { width: 100%; }
+
+/* The primary action is the one place a gradient earns its keep: a short
+   top-to-bottom lift on the identity orange, with ink dark enough to read
+   against both ends of it (7.7:1 at the top, 6.3:1 at the bottom). */
+.ui-btn-primary {
+  background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-solid) 100%);
+  color: var(--on-accent);
+  box-shadow: var(--elev-1);
+}
+.ui-btn-primary:not(:disabled):hover {
+  background: var(--accent-hover);
+  box-shadow: 0 2px 12px var(--accent-glow);
+}
+
+.ui-btn-secondary {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.ui-btn-secondary:not(:disabled):hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.ui-btn-ghost { background: transparent; color: var(--text-secondary); }
+.ui-btn-ghost:not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
+
+.ui-btn-danger {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.ui-btn-danger:not(:disabled):hover { background: var(--danger-dim); }
+
+.ui-btn-danger-solid { background: var(--danger); color: var(--on-danger); }
+.ui-btn-danger-solid:not(:disabled):hover { filter: brightness(0.94); }
+
+/* Icon-only control */
+.ui-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ctl-h-md);
+  height: var(--ctl-h-md);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.ui-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ui-icon-btn-sm { width: var(--ctl-h-sm); height: var(--ctl-h-sm); }
+.ui-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ui-icon-btn-danger:hover { background: var(--danger-dim); color: var(--danger); }
+
+/* ── Inputs ────────────────────────────────────────────────────────────── */
+.ui-input,
+.ui-select,
+.ui-textarea {
+  width: 100%;
+  height: var(--ctl-h-md);
+  padding: 0 11px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.ui-textarea { height: auto; padding: 9px 11px; line-height: 1.5; resize: vertical; }
+.ui-input::placeholder, .ui-textarea::placeholder { color: var(--text-muted); }
+.ui-input:hover:not(:disabled), .ui-select:hover:not(:disabled) { border-color: var(--text-muted); }
+.ui-input:focus, .ui-select:focus, .ui-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.ui-input:disabled, .ui-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.ui-input[aria-invalid="true"] { border-color: var(--danger); }
+.ui-input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--danger-dim); }
+
+.ui-select {
+  appearance: none;
+  padding-right: 30px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+                    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) calc(50% + 1px), calc(100% - 10px) calc(50% + 1px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+.ui-select[multiple] {
+  height: auto;
+  min-height: 84px;
+  padding: 7px 11px;
+  background-image: none;
+}
+.ui-select[multiple] option { padding: 4px 6px; border-radius: var(--r-xs); }
+
+/* Search field with a leading icon */
+.ui-search { position: relative; display: flex; align-items: center; }
+.ui-search > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.ui-search > input { padding-left: 32px; }
+.ui-search .ui-search-clear {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px; height: 20px;
+  border: 0; border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.ui-search .ui-search-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* Checkbox / radio */
+.ui-check {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ui-check:disabled { cursor: not-allowed; opacity: 0.5; }
+
+/* Toggle switch */
+.ui-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 19px;
+  flex-shrink: 0;
+  border-radius: var(--r-pill);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.ui-switch[aria-checked="true"] { background: var(--accent-solid); border-color: var(--accent-solid); }
+.ui-switch::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  width: 13px; height: 13px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.ui-switch[aria-checked="true"]::after { transform: translateX(15px); background: #fff; }
+.ui-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ── Segmented control / tabs ──────────────────────────────────────────── */
+.ui-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  /* Wider than a phone screen: scrolls within itself, not the whole page. */
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ui-segmented-item {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.ui-segmented-item:hover { color: var(--text-primary); background: var(--bg-hover); }
+.ui-segmented-item[aria-selected="true"] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--elev-1);
+}
+.ui-segmented-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.ui-segmented-item[aria-selected="true"] .ui-segmented-count { color: var(--accent-text); }
+
+/* Underline tabs — used for page-level section switching */
+.ui-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ui-tabs::-webkit-scrollbar { display: none; }
+.ui-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 13px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.ui-tab:hover { color: var(--text-primary); }
+.ui-tab[aria-selected="true"] { color: var(--accent-text); border-bottom-color: var(--accent); }
+
+/* ── Status badges ─────────────────────────────────────────────────────── */
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  line-height: 1;
+}
+.ui-badge-lg { height: 24px; padding: 0 10px; font-size: 11px; }
+.ui-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.ui-badge-dot.is-pulsing { animation: pulse-soft 2s ease-in-out infinite; }
+
+/* ── Tables ────────────────────────────────────────────────────────────── */
+.ui-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.ui-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 38px;
+  padding: 0 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.ui-table thead th.is-sortable { cursor: pointer; user-select: none; }
+.ui-table thead th.is-sortable:hover { color: var(--text-secondary); background: var(--bg-hover); }
+.ui-table thead tr.ui-filter-row th {
+  top: 38px;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--bg-surface);
+}
+.ui-table tbody td {
+  padding: 0 16px;
+  height: 44px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ui-table tbody tr { transition: background-color var(--dur-fast) var(--ease); }
+.ui-table tbody tr:hover td { background: var(--bg-hover); }
+.ui-table tbody tr[data-selected="true"] td { background: var(--accent-dim); }
+.ui-table tbody tr:last-child td { border-bottom: 0; }
+.ui-table td.ui-cell-primary { color: var(--text-primary); font-weight: 500; }
+.ui-table td.ui-cell-mono { font-family: 'Fira Code', ui-monospace, monospace; font-size: 12px; }
+.ui-table .ui-cell-actions { text-align: right; white-space: nowrap; }
+/* Compact density for high-volume log tables */
+.ui-table-dense tbody td { height: 34px; padding: 0 12px; font-size: 12px; }
+.ui-table-dense thead th { height: 32px; padding: 0 12px; }
+
+/* Row actions reveal on hover but stay reachable by keyboard */
+.ui-row-action { opacity: 0.7; transition: opacity var(--dur-fast) var(--ease); }
+tr:hover .ui-row-action,
+.ui-row-action:focus-within,
+.ui-row-action:focus-visible { opacity: 1; }
+
+/* ── Inventory grid view ───────────────────────────────────────────────── */
+.inv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  align-content: start;
+}
+.inv-card {
+  /* The inventory renders every asset, same as the table. At 1024 cards this
+     lets the browser skip layout and paint for anything scrolled out of view;
+     the intrinsic size keeps the scrollbar honest while they are skipped. */
+  content-visibility: auto;
+  contain-intrinsic-size: 0 150px;
+}
+/* Selection reads the same as a selected table row. */
+.inv-card[data-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+/* ── Status beacon ─────────────────────────────────────────────────────────
+   One status indicator shared by both topology views (the discovered graph
+   and the user-authored map), so a node means the same thing in each.
+
+   The old 6-9px flat dot was unreadable: at the zoom a whole network is
+   viewed at, a dot that small is a single antialiased pixel, and green vs
+   red is exactly the pair ~8% of men cannot separate. So status is carried
+   three ways at once, and any one of them is enough to read it:
+
+     shape   up = solid disc  ·  down = ring (hollow centre)  ·  unknown = flat
+     glow    up and down emit a coloured halo; unknown emits none
+     motion  down pulses — it is the only state that wants attention
+
+   Motion is the weakest channel on purpose: it is dropped under
+   prefers-reduced-motion (handled globally below) and on large graphs, and
+   the shape and halo still carry the state when it is gone. */
+:root {
+  /* Solid, fully opaque device fills. The silhouette used to be filled with
+     --bg-elevated, which is three shades off the canvas, so a node read as an
+     empty outline. Status is the fill now that the corner dot is gone: shape
+     still says what a device is, colour says whether it answers. */
+  --node-up-fill:      #1B8F55;
+  --node-up-line:      #35E089;
+  --node-down-fill:    #B5342C;
+  --node-down-line:    #FF6358;
+  --node-unknown-fill: #4A4A47;
+  --node-unknown-line: #8B8681;
+  --node-glyph:        #FFFFFF;
+
+  --stat-up:        #2BE07E;
+  --stat-up-soft:   rgba(43,224,126,0.75);
+  --stat-up-faint:  rgba(43,224,126,0.32);
+  --stat-down:      #FF5247;
+  --stat-down-soft: rgba(255,82,71,0.80);
+  --stat-down-faint:rgba(255,82,71,0.36);
+  --stat-unknown:   #8B8681;
+}
+/* The dark-tuned hues sit at ~1.6:1 on a near-white card. Darkened rather
+   than shipping a second palette, the way the vendor tags are handled. */
+[data-theme="light"] {
+  --node-up-fill:      #0A9B57;
+  --node-up-line:      #067343;
+  --node-down-fill:    #D32B16;
+  --node-down-line:    #A3200F;
+  --node-unknown-fill: #8B8681;
+  --node-unknown-line: #6B6761;
+  --node-glyph:        #FFFFFF;
+
+  --stat-up:        #0A9B57;
+  --stat-up-soft:   rgba(10,155,87,0.62);
+  --stat-up-faint:  rgba(10,155,87,0.26);
+  --stat-down:      #D32B16;
+  --stat-down-soft: rgba(211,43,22,0.68);
+  --stat-down-faint:rgba(211,43,22,0.28);
+  --stat-unknown:   #8B8681;
+}
+
+/* Status swatch — legend only. The device nodes carry status as a solid
+   fill now, so nothing on the canvas draws a dot. */
+.nstat-chip {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.nstat-chip-up      { background: var(--node-up-fill);      border: 1px solid var(--node-up-line); }
+.nstat-chip-down    { background: var(--node-down-fill);    border: 1px solid var(--node-down-line); }
+.nstat-chip-unknown { background: var(--node-unknown-fill); border: 1px solid var(--node-unknown-line); }
+
+/* ── Topology page shell ──────────────────────────────────────────────────
+   A map is not a reading column, so this page opts out of the shell's page
+   gutter and its 1600px max width and runs to the edge of the main area.
+   Done by zeroing the shell's own padding rather than by pulling the page
+   out with negative margins: `.ui-page` is a scroll container, so anything
+   outside its box gets clipped instead of shown. */
+#main-content:has(.topo-page) { padding: 0 !important; }
+.ui-page:has(> .topo-page) { max-width: none; }
+
+.topo-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 10px 14px 12px;
+  min-height: 0;
+}
+.topo-page.is-fullscreen {
+  height: 100vh;
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--bg-base);
+}
+
+/* Title, view switch and controls on one strip; the strip carries the tabs'
+   underline so the row below it is the canvas, not another border. */
+.topo-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.topo-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  margin: 0;
+  padding-bottom: 9px;
+}
+.topo-tabs { border-bottom: none; margin-bottom: -1px; }
+.topo-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  padding-bottom: 7px;
+}
+.topo-legend {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  margin-bottom: 6px;
+}
+
+/* ── Designed topology (user-built map) ─────────────────────────────────── */
+.tmap-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.tmap-toolbar-stats { white-space: nowrap; }
+
+.tmap-flow { position: relative; }
+.tmap-loading { padding: var(--sp-4); }
+
+/* ── Canvas scope bar ─────────────────────────────────────────────────────
+   Under the canvas, never over it: it is read between glances at the graph,
+   not while reaching for a node. `shrink-0` is the point — the canvas gives
+   up the height, so the bar cannot push the view off the bottom of the
+   screen however long the counts get. */
+.tmap-morebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  margin-top: 8px;
+}
+.tmap-morebar-count { white-space: nowrap; }
+.tmap-morebar-count strong { color: var(--text-primary); font-weight: 600; }
+.tmap-morebar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+/* The increment rides inside the button so the label stays "See more" at a
+   glance and the exact number is there when you look for it. */
+.tmap-morebar-step {
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+/* Search-and-place combobox. Borrows the command palette's list styling so
+   the two device-search surfaces read as the same control. */
+.tmap-picker { position: relative; min-width: 260px; }
+.tmap-picker-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 286px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-3);
+}
+.tmap-picker-role,
+.tmap-picker-placed {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tmap-picker-role { color: var(--text-muted); border: 1px solid var(--border-subtle); }
+.tmap-picker-placed { color: var(--accent-text); background: var(--accent-dim); }
+
+/* Node — the silhouette carries the role, the fill carries the status, the
+   label carries the address. Sized to sit inside the 124x116 placement grid
+   with a gap on every side, so enlarging the icon cannot make two devices
+   that were dropped as a subnet collide. */
+.tmap-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 106px;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+.tmap-shape-wrap {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  line-height: 0;
+}
+.tmap-shape {
+  display: block;
+  overflow: visible;
+}
+.tmap-shape > * {
+  /* Opaque by default: unknown is a colour of its own, not an absence. */
+  fill: var(--node-unknown-fill);
+  stroke: var(--node-unknown-line);
+  stroke-width: 2;
+  transition: stroke 0.14s ease, fill 0.14s ease;
+}
+/* Unclassified reads as "not decided yet" rather than as a shape of its own. */
+.tmap-shape.dashed > * {
+  stroke-dasharray: 5 4;
+}
+/* Status is the fill of the whole silhouette. It used to be a 12px dot in
+   the corner, which is sub-pixel at the zoom where a network fits on screen;
+   a filled shape survives any zoom, and the drop-shadow follows the path, so
+   the halo traces a router's circle and a firewall's hexagon rather than a
+   bounding box.
+
+   Two stacked shadows — a tight one for the edge, a wide faint one for the
+   falloff — because a single large blur reads as fog instead of as light.
+   `unknown` is filled but unlit: nothing is being reported about it, so there
+   is nothing for it to emit, and that absence is itself the signal. */
+.tmap-node[data-status="up"] .tmap-shape > * {
+  fill: var(--node-up-fill);
+  stroke: var(--node-up-line);
+}
+.tmap-node[data-status="up"] .tmap-shape {
+  filter: drop-shadow(0 0 3px var(--stat-up-soft)) drop-shadow(0 0 12px var(--stat-up-faint));
+}
+.tmap-node[data-status="down"] .tmap-shape > * {
+  fill: var(--node-down-fill);
+  stroke: var(--node-down-line);
+}
+.tmap-node[data-status="down"] .tmap-shape {
+  filter: drop-shadow(0 0 3px var(--stat-down-soft)) drop-shadow(0 0 14px var(--stat-down-faint));
+}
+
+.tmap-node:hover .tmap-shape > * { stroke: var(--text-primary); }
+/* Selection rings the node; it never recolours the fill, because the fill is
+   the one channel that says whether the device answers. */
+.tmap-node.sel .tmap-shape > * {
+  stroke: var(--accent);
+  stroke-width: 3.5;
+}
+.tmap-node.sel[data-status] .tmap-shape {
+  filter: drop-shadow(0 0 4px var(--accent-glow)) drop-shadow(0 0 12px var(--accent-glow));
+}
+.tmap-shape-icon {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: var(--node-glyph);
+  pointer-events: none;
+}
+.tmap-node-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  text-align: center;
+}
+.tmap-node-ip {
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tmap-node-host {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Handles anchor to the silhouette, not to the node box — the label below is
+   part of the node, so React Flow's default edge placement would float them
+   away from the shape and drag edges to the wrong point. */
+.tmap-handle {
+  width: 9px !important;
+  height: 9px !important;
+  border: none !important;
+  background: var(--border) !important;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+.tmap-node:hover .tmap-handle,
+.tmap-node.sel .tmap-handle {
+  opacity: 1;
+  background: var(--accent) !important;
+}
+/* Always discoverable on the connection drag itself. */
+.react-flow.is-connecting .tmap-handle { opacity: 1; }
+
+.tmap-node .react-flow__handle-top {
+  top: 0;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.tmap-node .react-flow__handle-bottom {
+  top: 84px;
+  bottom: auto;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.tmap-node .react-flow__handle-left {
+  top: 42px;
+  left: calc(50% - 42px);
+  transform: translate(-50%, -50%);
+}
+.tmap-node .react-flow__handle-right {
+  top: 42px;
+  left: calc(50% + 42px);
+  right: auto;
+  transform: translate(-50%, -50%);
+}
+
+/* Selection panel */
+.tmap-panel {
+  min-width: 212px;
+  max-width: 260px;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--elev-2);
+}
+.tmap-panel-title {
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.tmap-panel-ip {
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.tmap-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.tmap-panel-key {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ── Menus / popovers ──────────────────────────────────────────────────── */
+.ui-menu {
+  min-width: 172px;
+  padding: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-3);
+  animation: menu-in var(--dur) var(--ease) both;
+}
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+.ui-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.ui-menu-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ui-menu-item.is-danger { color: var(--danger); }
+.ui-menu-item.is-danger:hover { background: var(--danger-dim); }
+.ui-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.ui-menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+
+/* ── Tooltip ───────────────────────────────────────────────────────────── */
+.ui-tip { position: relative; display: inline-flex; }
+.ui-tip > .ui-tip-body {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(3px);
+  padding: 5px 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  box-shadow: var(--elev-2);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.ui-tip:hover > .ui-tip-body,
+.ui-tip:focus-within > .ui-tip-body {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ── Modal ─────────────────────────────────────────────────────────────── */
+.ui-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--modal-overlay);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: fade-in var(--dur) var(--ease) both;
+  overflow-y: auto;
+}
+.ui-modal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: calc(100vh - 48px);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--elev-3);
+  animation: modal-in 200ms var(--ease) both;
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to   { opacity: 1; transform: none; }
+}
+.ui-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.ui-modal-body { padding: 20px; overflow-y: auto; }
+.ui-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* ── Feedback surfaces ─────────────────────────────────────────────────── */
+.ui-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid;
+  border-radius: var(--r-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 52px 24px;
+  text-align: center;
+}
+.ui-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 7px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.ui-empty-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.ui-empty-desc { font-size: 12px; color: var(--text-muted); max-width: 380px; line-height: 1.5; }
+
+/* ── Skeletons ─────────────────────────────────────────────────────────── */
+.ui-skeleton {
+  border-radius: var(--r-sm);
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    var(--bg-hover) 37%,
+    var(--bg-elevated) 63%
+  );
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+/* ── Toasts ────────────────────────────────────────────────────────────── */
+.ui-toast-region {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 340px;
+  max-width: calc(100vw - 40px);
+  pointer-events: none;
+}
+.ui-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-muted);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-3);
+  pointer-events: auto;
+  animation: toast-in 200ms var(--ease) both;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(12px); }
+  to   { opacity: 1; transform: none; }
+}
+.ui-toast.is-success { border-left-color: var(--success); }
+.ui-toast.is-error   { border-left-color: var(--danger); }
+.ui-toast.is-warning { border-left-color: var(--warning); }
+.ui-toast.is-info    { border-left-color: var(--accent); }
+.ui-toast-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); line-height: 1.35; }
+.ui-toast-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin-top: 2px; }
+
+/* ── Sidebar navigation ────────────────────────────────────────────────── */
+.nav-item {
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.nav-item:not(.active):hover {
+  background: var(--sidebar-hover) !important;
+  color: var(--text-primary) !important;
+}
+.nav-item:focus-visible { outline-offset: -2px; }
+
+/* ── Company footer ────────────────────────────────────────────────────────
+   Deliberately not a bar: no fill of its own, so the console's surfaces stay
+   the loudest thing on screen. The only structure is a hairline that fades out
+   towards both edges, which points at the centred name. Colour comes from the
+   logo alone. Fixed height, because the shell is exactly one viewport tall and
+   pages budget their table heights against it. */
+.brand-footer {
+  position: relative;
+  flex-shrink: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.brand-footer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border) 28%, var(--border) 72%, transparent);
+}
+.brand-footer--shell { margin-top: 8px; }
+/* The topology canvas runs edge to edge, so it meets the hairline directly. */
+#main-content:has(.topo-page) .brand-footer--shell { margin-top: 0; }
+.brand-footer-logo { display: block; flex-shrink: 0; user-select: none; }
+.brand-footer-rule { width: 1px; height: 12px; background: var(--border); }
+.brand-footer-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+@media (max-width: 560px) {
+  .brand-footer--shell .brand-footer-rule,
+  .brand-footer--shell .brand-footer-name { display: none; }
+}
+
+/* ── Subnet groups ─────────────────────────────────────────────────────── */
+.subnet-layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+.subnet-list { display: flex; flex-direction: column; gap: 2px; }
+.subnet-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 9px 11px;
+  text-align: left;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.subnet-list-item:hover { background: var(--bg-hover); }
+.subnet-list-item[aria-current='true'] {
+  background: var(--sidebar-active);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.subnet-list-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subnet-list-cidr { font-size: 12px; color: var(--text-secondary); }
+.subnet-main { min-width: 0; }
+/* Lines the button up with the input rather than the field's label above it. */
+.subnet-field-btn { margin-top: 23px; }
+.subnet-devices {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+.subnet-tree { padding-bottom: 8px; max-height: calc(100vh - 270px); overflow-y: auto; }
+.subnet-tree-row { position: relative; }
+.subnet-tree-row[data-active='true'] { background: var(--sidebar-active); }
+.subnet-tree-row:hover { background: var(--bg-hover); }
+.subnet-tree-row[data-active='true']:hover { background: var(--sidebar-active); }
+.subnet-tree-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding-right: 10px;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.subnet-tree-actions {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  display: none;
+  gap: 1px;
+  background: var(--bg-elevated);
+  border-radius: var(--r-md);
+}
+.subnet-tree-row:hover .subnet-tree-actions,
+.subnet-tree-row:focus-within .subnet-tree-actions { display: flex; }
+.subnet-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.subnet-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-md);
+  background: var(--accent-dim);
+  color: var(--text-primary);
+}
+.subnet-suggest {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+}
+.subnet-suggest button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm, 4px);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.subnet-suggest button:hover, .subnet-suggest button:focus-visible { background: var(--bg-hover); }
+.subnet-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.subnet-entries li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 6px 4px 10px;
+}
+.subnet-entries li + li { border-top: 1px solid var(--border-subtle); }
+.subnet-entries li[data-error='true'] { box-shadow: inset 3px 0 0 var(--danger); }
+.subnet-entry-text { font-size: 12.5px; color: var(--text-primary); }
+.subnet-entry-count { margin-left: auto; }
+.topo-subnet { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.topo-subnet .ui-select { width: auto; max-width: 240px; height: var(--ctl-h-sm); font-size: 12px; }
+@media (max-width: 1100px) {
+  .subnet-layout, .subnet-devices { grid-template-columns: minmax(0, 1fr); }
+  .subnet-tree { max-height: none; }
+}
+
+/* ── Layout helpers ────────────────────────────────────────────────────── */
+.ui-page { width: 100%; max-width: var(--page-max); margin: 0 auto; }
+.ui-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ui-page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ui-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.ui-breadcrumb a { color: var(--text-muted); text-decoration: none; }
+.ui-breadcrumb a:hover { color: var(--accent-text); }
+
+.ui-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.ui-toolbar + .card-table {
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+.ui-table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Horizontal scroll container for wide tables on small displays */
+.ui-table-scroll { overflow-x: auto; overflow-y: auto; }
+
+/* ── Keyboard hint ─────────────────────────────────────────────────────── */
+.ui-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: var(--r-xs);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Header search trigger — looks like an input, behaves like a dialog opener */
+.ui-header-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 268px;
+  height: var(--ctl-h-md);
+  padding: 0 8px 0 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  text-align: left;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.ui-header-search:hover { border-color: var(--text-muted); color: var(--text-secondary); }
+.ui-header-search > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Command palette ───────────────────────────────────────────────────── */
+.ui-cmdk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 16px;
+  background: var(--modal-overlay);
+  backdrop-filter: blur(2px);
+  animation: fade-in var(--dur) var(--ease);
+}
+
+.ui-cmdk {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  max-height: 62vh;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-3);
+  overflow: hidden;
+  animation: modal-in var(--dur) var(--ease);
+}
+
+.ui-cmdk-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  height: 48px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.ui-cmdk-input > svg { color: var(--text-muted); flex-shrink: 0; }
+.ui-cmdk-input > input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: inherit;
+}
+.ui-cmdk-input > input::placeholder { color: var(--text-muted); }
+
+.ui-cmdk-list { overflow-y: auto; padding: 6px; flex: 1; min-height: 0; }
+
+.ui-cmdk-group {
+  padding: 8px 8px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ui-cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.ui-cmdk-item > svg { color: var(--text-muted); flex-shrink: 0; }
+.ui-cmdk-item[data-active="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ui-cmdk-item[data-active="true"] > svg:first-child { color: var(--accent-text); }
+.ui-cmdk-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-cmdk-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.ui-cmdk-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  flex-shrink: 0;
+}
+.ui-cmdk-enter { opacity: 0; flex-shrink: 0; }
+.ui-cmdk-item[data-active="true"] .ui-cmdk-enter { opacity: 1; color: var(--text-muted); }
+
+.ui-cmdk-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ui-cmdk-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.ui-cmdk-footer > span { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ── Operations dashboard ──────────────────────────────────────────────── */
+/* Scope band. The page reports two populations with very different sizes --
+   18 devices with real telemetry, 763 that only answer a ping -- and the
+   numbers are meaningless unless it is obvious which is which. A labelled
+   rule above each group does that in one line of chrome. */
+.dash-band {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  margin-bottom: 10px;
+}
+.dash-band::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.dash-band-title {
+  font: 700 10px/1 'Fira Code', ui-monospace, monospace;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.dash-band-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dash-tile {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 13px 14px 14px;
+  min-height: 104px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+button.dash-tile:hover {
+  border-color: var(--accent);
+  box-shadow: var(--elev-2);
+}
+button.dash-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* The sparkline bleeds to the tile's edges, below the text rather than
+   behind it: at 28px tall it was crossing the sub-label and both became
+   unreadable. The tile reserves the height via min-height above. */
+.dash-tile-spark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  opacity: .95;
+  pointer-events: none;
+}
+.dash-tile:has(.dash-tile-spark) { padding-bottom: 32px; }
+
+/* Top-N row: name, bar, value. The three columns are fixed so bars line up
+   across the four panels that use this, which is what makes them
+   comparable at a glance. */
+.dash-barrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 46px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+.dash-barrow-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-barrow:hover .dash-barrow-name { color: var(--accent-text); }
+.dash-barrow-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.dash-barrow-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width .4s var(--ease);
+}
+.dash-barrow-value {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: right;
+}
+.dash-barrow-caption {
+  display: block;
+  font: 9.5px/1.4 'Fira Code', ui-monospace, monospace;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: -1px;
+}
+
+/* Charts need a definite height; a percentage one inside a flex column
+   collapses to zero with ResponsiveContainer. */
+.dash-chart { height: 232px; min-height: 232px; }
+.dash-chart-sm { height: 148px; min-height: 148px; }
+
+/* ── Motion preferences ────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── Responsive ────────────────────────────────────────────────────────── */
+@media (max-width: 1440px) {
+  :root { --page-max: 100%; }
+}
+@media (max-width: 900px) {
+  .ui-page-header { flex-direction: column; align-items: stretch; }
+  .ui-page-actions { justify-content: flex-start; }
+  .ui-toast-region { right: 12px; bottom: 12px; }
+}
+
+/* ── Bandwidth panel ───────────────────────────────────────────────────────
+   Its own block because the throughput card carries three pieces nothing
+   else on the device page has: a tile strip that must stay readable at five
+   across, a legend that pairs a swatch with a direction glyph, and a
+   breakdown table nested inside a card rather than in a TableContainer. */
+.ui-bw-tiles {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 720px)  { .ui-bw-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1100px) { .ui-bw-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
+.ui-bw-tile {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-base);
+  min-width: 0;
+}
+.ui-bw-tile-value {
+  /* Proportional figures: these are standalone values, not a column that
+     has to align vertically, and tabular digits read loose at this size. */
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.15;
+  margin: 6px 0 3px;
+  white-space: nowrap;
+}
+
+.ui-bw-legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 18px 0 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.ui-bw-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ui-bw-legend i {
+  width: 9px; height: 9px; border-radius: 2px; display: inline-block;
+}
+
+.ui-bw-breakdown {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  max-height: 268px;
+  overflow: auto;
+}
+.ui-bw-breakdown .ui-table th { position: sticky; top: 0; z-index: 1; }
+.ui-bw-breakdown tr.is-active td { background: var(--accent-dim); }
+.ui-bw-breakdown tbody tr:hover td { background: var(--bg-hover); }

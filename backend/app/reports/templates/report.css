@@ -1,0 +1,221 @@
+/* Print stylesheet. Deliberately not the application's theme: this is a
+   document that gets printed, filed and photocopied, so it is black on
+   white with no reliance on colour to carry meaning -- severity is a word
+   as well as a shade. */
+
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm 16mm;
+  @top-right {
+    content: string(doc-title);
+    font-family: "DejaVu Sans", sans-serif;
+    font-size: 7.5pt;
+    color: #777;
+  }
+  @bottom-left {
+    content: string(doc-ref);
+    font-family: "DejaVu Sans", sans-serif;
+    font-size: 7.5pt;
+    color: #777;
+  }
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font-family: "DejaVu Sans", sans-serif;
+    font-size: 7.5pt;
+    color: #777;
+  }
+}
+
+@page :first {
+  @top-right { content: ""; }
+  @bottom-left { content: ""; }
+}
+
+body {
+  font-family: "DejaVu Sans", sans-serif;
+  font-size: 9pt;
+  line-height: 1.45;
+  color: #16181c;
+}
+
+h1 { font-size: 20pt; margin: 0 0 4pt; }
+h2 {
+  font-size: 12.5pt;
+  margin: 0 0 8pt;
+  padding-bottom: 4pt;
+  border-bottom: 1.2pt solid #16181c;
+  string-set: none;
+}
+h3 { font-size: 10pt; margin: 14pt 0 5pt; }
+p { margin: 0 0 7pt; }
+
+.cover { height: 232mm; display: flex; flex-direction: column; }
+.cover-title { string-set: doc-title content(); }
+/* string-set has to sit on a rendered element: a display:none node never
+   generates the string, so the running footer came out empty. */
+.cover-ref { string-set: doc-ref content(); }
+.cover .spacer { flex: 1; }
+.cover .rule { height: 3pt; background: #16181c; width: 54mm; margin: 10pt 0 16pt; }
+.cover dl { margin: 0; }
+.cover dt {
+  font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.06em;
+  color: #666; margin-top: 9pt;
+}
+.cover dd { margin: 1pt 0 0; font-size: 10.5pt; }
+
+section { break-before: page; }
+section.first { break-before: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: 8pt; }
+th {
+  text-align: left; font-size: 7pt; text-transform: uppercase;
+  letter-spacing: 0.05em; color: #555; border-bottom: 0.8pt solid #999;
+  padding: 3pt 4pt;
+}
+td { padding: 3pt 4pt; border-bottom: 0.4pt solid #ddd; vertical-align: top; }
+tr { break-inside: avoid; }
+thead { display: table-header-group; }
+
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: "DejaVu Sans Mono", monospace; font-size: 7.5pt; }
+.wrap { word-break: break-all; }
+
+.kpis { display: flex; gap: 6mm; margin: 0 0 10pt; }
+.kpi { border: 0.8pt solid #bbb; padding: 6pt 9pt; min-width: 26mm; }
+.kpi .v { font-size: 17pt; font-variant-numeric: tabular-nums; }
+.kpi .k { font-size: 7pt; text-transform: uppercase; color: #666; }
+
+.sev { font-size: 7pt; text-transform: uppercase; padding: 1pt 4pt;
+       border: 0.6pt solid #16181c; }
+.sev-critical { background: #16181c; color: #fff; }
+.sev-high { background: #d8d8d8; }
+.status { font-size: 7pt; text-transform: uppercase; }
+
+.check { break-inside: avoid; margin-bottom: 9pt; padding-bottom: 7pt;
+         border-bottom: 0.4pt solid #ddd; }
+.check-head { display: flex; gap: 5pt; align-items: baseline; }
+.check-id { font-family: "DejaVu Sans Mono", monospace; font-size: 8pt; }
+.check-title { font-weight: bold; font-size: 9.5pt; }
+.policy { color: #555; font-size: 8pt; margin: 2pt 0 4pt; }
+.tags { color: #666; font-size: 7pt; }
+
+.callout {
+  border-left: 2.5pt solid #16181c; padding: 6pt 9pt; margin: 0 0 10pt;
+  background: #f4f4f4; font-size: 8.5pt;
+}
+.callout strong { display: block; margin-bottom: 2pt; }
+
+.limits { border: 0.8pt solid #16181c; padding: 8pt 10pt; margin-top: 9pt; }
+.limits dt { font-size: 7.5pt; text-transform: uppercase; color: #555;
+             margin-top: 6pt; }
+.limits dd { margin: 1pt 0 0; }
+
+.muted { color: #666; }
+.empty { color: #666; font-style: italic; }
+
+/* Per-device detail blocks. Each is kept whole across a page break: a
+   device's facts split over two pages reads as two devices. */
+.device-block {
+  break-inside: avoid;
+  margin-bottom: 5mm;
+  padding-top: 2mm;
+  border-top: 0.4pt solid #d8d4cd;
+}
+.device-block h3 {
+  margin: 0 0 1.5mm;
+  font-size: 9.5pt;
+}
+.device-block table { margin: 0; }
+.device-block td { padding: 0.8mm 1.5mm; }
+
+/* Availability bar in the trend table. A column of percentages near 100
+   all read the same at a glance; the shortfall is what the eye needs. */
+.bar {
+  display: inline-block;
+  width: 22mm;
+  height: 2.4mm;
+  margin-right: 2mm;
+  vertical-align: middle;
+  background: #e2e8f0;
+  border-radius: 1.2mm;
+  overflow: hidden;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: #475569;
+}
+
+/* ── the uptime page ─────────────────────────────────────────────────── */
+/* Deliberately the loudest thing in the document after the cover. It is
+   the figure the report is opened for, and on a page of 8pt tables a
+   10pt number would be found only by someone already looking for it. */
+.uptime-page .uptime-period {
+  font-size: 9pt; color: #555; margin: -4pt 0 14pt;
+}
+.hero {
+  display: flex; align-items: flex-end; gap: 7mm;
+  margin: 0 0 14pt;
+}
+.hero-figure {
+  /* Proportional figures, not tabular: equal-width digits make a number
+     this size look loose. */
+  font-size: 46pt; line-height: 0.95; font-weight: 700;
+  letter-spacing: -0.02em; color: #16181c;
+}
+/* The side column is bottom-aligned to the figure and its last line sits
+   on the same baseline, so neither can grow down into the bar below. */
+.hero-side { flex: 1; padding-bottom: 2pt; }
+.hero-label {
+  font-size: 10.5pt; text-transform: uppercase; letter-spacing: 0.08em;
+  color: #555; display: block;
+}
+.hero-sub { font-size: 10pt; color: #333; margin: 2pt 0 0; }
+
+.key { font-size: 9pt; color: #333; margin: 5pt 0 14pt; }
+.key span { margin-right: 10mm; }
+.key .swatch {
+  display: inline-block; width: 8pt; height: 8pt; border-radius: 2pt;
+  margin-right: 3pt; vertical-align: -0.5pt;
+}
+.key .swatch.up { background: #0ca30c; }
+/* Hatched to match the bar: red against green is the pair red-green
+   colour blindness collapses, so the swatch cannot rely on hue either. */
+.key .swatch.down {
+  background: repeating-linear-gradient(45deg, #d03b3b, #d03b3b 1.6pt, #ecaaaa 1.6pt, #ecaaaa 2.8pt);
+}
+
+.formula {
+  border: 0.8pt solid #c9c9c2; border-radius: 3pt;
+  padding: 9pt 11pt; margin: 0 0 12pt; background: #fafaf8;
+}
+.formula-line {
+  font-size: 12.5pt; font-weight: 600; color: #16181c; margin-bottom: 5pt;
+}
+.formula-sub {
+  font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; color: #333;
+}
+.formula-sub strong { font-size: 10.5pt; }
+
+.uptime-terms { font-size: 10pt; margin-bottom: 14pt; }
+.uptime-terms th { font-size: 8pt; }
+.uptime-terms td { padding: 5pt 4pt; }
+.uptime-terms .num { font-variant-numeric: tabular-nums; text-align: right; }
+
+.figure-note { font-size: 8pt; margin-top: 5pt; }
+
+/* ── uptime by device ────────────────────────────────────────────────── */
+/* The uptime column is the reason the table exists, so it is set larger
+   and heavier than the cells around it and the rest stays recessive. */
+.device-uptime td { font-size: 8pt; }
+.device-uptime .num { text-align: right; font-variant-numeric: tabular-nums; }
+.device-uptime .pct {
+  font-size: 10pt; font-weight: 700; color: #16181c;
+  white-space: nowrap;
+}
+.device-uptime .none { color: #8a8a84; font-style: italic; }
+
+/* The SNMP-monitored row leads the composition table: it is the one group
+   that is supposed to be up around the clock, so it is the row a reader
+   should check first. */
+.uptime-terms tr.row-lead td { background: #f3f6f3; font-weight: 600; }

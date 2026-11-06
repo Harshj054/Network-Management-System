@@ -1,0 +1,19 @@
+backend/.env
+backend/venv/
+backend/storage/
+backend/__pycache__/
+backend/**/__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/dist/
+.gstack/
+
+# Generated data and installed packages
+backend/node_modules/
+backend/audit_reports/
+backend/audit_anchors/
+backend/.pytest_cache/
+.pytest_cache/
+
+# Contains a live SNMP community string
+setup.sh

@@ -1,0 +1,79 @@
+# Compliance policy for this deployment.
+#
+# The rule set is this product's own; framework references are a label on
+# top of it rather than the thing that defines it. Tag a check with whatever
+# control it satisfies for your audit ("CIS 1.1", "ISO A.8.9", "PCI 2.1")
+# and the report groups by those tags where they exist.
+#
+# Editing this file changes `checks_version`, so runs made before and after
+# are marked as having measured different rules. That is deliberate: a
+# tightened threshold would otherwise look like the estate degrading.
+#
+# Every key is optional. A check absent from `checks` runs with the defaults
+# compiled into it.
+
+settings:
+  # CFG-02: a backup older than this is stale.
+  config_backup_max_age_days: 30
+  # SNMP-04: a device with an SNMP credential and no sample in this many
+  # minutes is not actually being collected. Two poll cycles plus slack.
+  metric_staleness_minutes: 15
+  # INV-02: down this long means decommissioned-but-still-polled.
+  device_down_max_days: 7
+  # CRED-03: blast radius of a single shared credential.
+  credential_max_devices: 200
+  # USER-02: how many admin accounts is too many.
+  max_admin_accounts: 3
+  # ALERT-01: how long a critical alert may sit unacknowledged.
+  critical_alert_sla_hours: 24
+  # LOG-01: no syslog in this many days.
+  syslog_silence_days: 30
+  # RET-01: the retention the deployment is supposed to keep.
+  expected_metrics_retention_days: 30
+  # A check that matches most of the estate lists this many objects and then
+  # rolls the rest into one summary finding, with the true total on it. A
+  # thousand-line finding list is not read, and the count at the top of the
+  # report stops meaning anything.
+  max_findings_per_check: 50
+
+  # CRED-01: community strings that are public knowledge.
+  default_communities: [public, private, community, snmp, default, cisco, admin]
+
+  # OS-01: substrings of os_info considered end-of-life or unsupported.
+  # Case-insensitive. Empty by default -- fill it in for your estate rather
+  # than inheriting someone else's idea of what is old.
+  eol_os_patterns: []
+  # Examples:
+  #   - "Windows Server 2012"
+  #   - "CentOS Linux 7"
+  #   - "IOS 12."
+
+  # SW-01: software that should not be installed on monitored estate.
+  # Matched case-insensitively as a substring of the reported name.
+  software_denylist: []
+  # Examples:
+  #   - "TeamViewer"
+  #   - "uTorrent"
+
+# Per-check overrides. `enabled: false` stops a check running at all, and
+# the run records it as skipped with that reason rather than omitting it --
+# a check that is off and a check that passed must not look the same.
+checks:
+  USER-01:
+    tags: ["CIS 5.2", "ISO A.5.17"]
+  CRED-01:
+    tags: ["CIS 1.1", "ISO A.5.17"]
+  CRED-02:
+    tags: ["ISO A.8.9"]
+  CFG-01:
+    tags: ["CIS 1.4", "ISO A.8.9"]
+  CFG-02:
+    tags: ["ISO A.8.9"]
+  CFG-03:
+    tags: ["ISO A.8.9", "ISO A.8.32"]
+  SNMP-01:
+    tags: ["ISO A.8.16"]
+  ALERT-01:
+    tags: ["ISO A.5.25"]
+  AUDIT-01:
+    tags: ["ISO A.8.15"]
