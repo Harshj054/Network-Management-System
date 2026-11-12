@@ -1,6 +1,8 @@
 import asyncio
 import errno
+import fcntl
 import os
+import sys
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,13 +50,35 @@ def _poller_from_lockfile() -> int | None:
         os.kill(pid, 0)
     except OSError as exc:
         # EPERM means it exists but belongs to another user: still running.
-        return pid if exc.errno == errno.EPERM else None
+        if exc.errno == errno.EPERM:
+            return pid
+        # Under Docker the poller runs in its own container, so its pid is
+        # not visible from here. The flock it holds on the shared storage
+        # volume still is, and it is released when the poller exits.
+        return pid if _lock_is_held() else None
     return pid
+
+
+def _lock_is_held() -> bool:
+    try:
+        fh = open(_LOCK_PATH)
+    except OSError:
+        return False
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
 
 
 async def _spawn_poller(interval: int) -> asyncio.subprocess.Process:
     backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     venv_python = os.path.join(backend_dir, "venv", "bin", "python")
+    if not os.path.exists(venv_python):
+        # The Docker image installs packages into the system interpreter.
+        venv_python = sys.executable
     script = os.path.join(backend_dir, "poller_worker.py")
     log_path = os.path.join(backend_dir, "storage", "poller.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)

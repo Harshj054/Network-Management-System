@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     FERNET_KEY: str
     ALLOWED_ORIGINS: str = "http://localhost:3000"
 
+    # Used once, on first boot, when the users table is empty.
+    INITIAL_ADMIN_USERNAME: str = "admin"
+    INITIAL_ADMIN_PASSWORD: str = "admin123"
+
     # Addresses whose X-Forwarded-For header is believed. Empty means never,
     # and the peer address is recorded instead. A client that can choose what
     # the audit trail records as its own source address can point an

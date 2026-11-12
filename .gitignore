@@ -17,3 +17,6 @@ backend/.pytest_cache/
 
 # Contains a live SNMP community string
 setup.sh
+
+# Docker settings and secrets
+.env

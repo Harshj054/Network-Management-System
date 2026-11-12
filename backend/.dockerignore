@@ -1,0 +1,13 @@
+venv/
+node_modules/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.env
+storage/
+audit_reports/
+audit_anchors/
+tests/
+package.json
+package-lock.json

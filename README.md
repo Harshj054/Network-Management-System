@@ -4,6 +4,54 @@ A self-hosted network monitoring platform with SNMP polling, device discovery, r
 
 ---
 
+## Run with Docker (recommended)
+
+Everything runs in containers: PostgreSQL, Redis, the API, the SNMP poller,
+the compliance worker and the web frontend (nginx). Only Docker with the
+Compose plugin is needed on the server.
+
+```bash
+cp .env.example .env        # set passwords, ports and ALLOWED_ORIGINS
+./start-yota.sh             # same as: docker compose up -d --build --wait
+```
+
+Open `http://<server>:3000`. On first boot, with an empty database, the API
+container automatically:
+
+- creates the schema (`alembic upgrade head`, also run on every start)
+- creates the administrator from `INITIAL_ADMIN_USERNAME` / `INITIAL_ADMIN_PASSWORD`
+  (only when there are no users at all, so a renamed or deleted admin is never recreated)
+- adds the default SNMP credential and alert rules
+- generates `SECRET_KEY` and `FERNET_KEY` into `backend/storage/secrets.env`
+  if they are not set in `.env`
+
+| Container | Role | Port |
+|---|---|---|
+| `nms_yota_frontend` | nginx: built UI, proxies `/api` and WebSockets | 3000 |
+| `nms_yota_backend` | FastAPI | 3010 |
+| `nms_yota_poller` | ping + SNMP collection | – |
+| `nms_yota_compliance` | scheduled compliance checks | – |
+| `nms_yota_db` | PostgreSQL 16 | 127.0.0.1:5433 |
+| `nms_yota_redis` | Redis 7 | internal |
+| `nms_yota_syslog` | syslog receiver, optional: `docker compose --profile syslog up -d` | 514/udp |
+
+Data that must be backed up: the `nms_yota_pgdata` volume (or a `pg_dump`),
+`backend/storage/` (keys, generated secrets, config backups) and `.env`.
+Losing `FERNET_KEY` makes saved device credentials unreadable.
+
+```bash
+docker compose logs -f backend poller           # logs
+docker compose exec backend python manage.py list-users
+docker compose exec -it backend python manage.py set-password admin
+docker compose exec db pg_dump -U postgres -Fc nms_db_yota > backup.dump
+./stop-yota.sh                                  # stop; data is kept
+```
+
+The internal Docker network is `NMS_SUBNET_PREFIX.0/24` (default
+172.30.57.0/24). Change it in `.env` if any monitored device uses that range.
+
+The sections below describe the older, non-Docker setup.
+
 ## Architecture
 
 ```

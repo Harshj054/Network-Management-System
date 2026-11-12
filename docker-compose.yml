@@ -1,0 +1,152 @@
+# NetOrbit NMS, fully containerised.
+#
+#   cp .env.example .env      # then edit it
+#   docker compose up -d --build
+#
+# Browser:  http://<server>:${FRONTEND_PORT:-3000}
+# On first boot the api container creates the schema, the administrator
+# (INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD), default alert rules,
+# and, if not given in .env, SECRET_KEY and FERNET_KEY.
+name: nms_yota
+
+x-backend: &backend
+  build: ./backend
+  image: netorbit-backend:latest
+  restart: unless-stopped
+  environment: &backend-env
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-nms_db_yota}
+    REDIS_URL: redis://redis:6379/0
+    SECRET_KEY: ${SECRET_KEY:-}
+    FERNET_KEY: ${FERNET_KEY:-}
+    ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+    INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-admin}
+    INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-admin123}
+    # The poller deletes raw samples older than this. Its built-in default is 7.
+    METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+    POLLER_SNMP_CONCURRENCY: ${POLLER_SNMP_CONCURRENCY:-512}
+    POLLER_PING_CONCURRENCY: ${POLLER_PING_CONCURRENCY:-128}
+    POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
+    COMPLIANCE_INTERVAL_SECONDS: ${COMPLIANCE_INTERVAL_SECONDS:-3600}
+    # Only nginx may set X-Forwarded-For, so the audit trail records real client addresses.
+    AUDIT_TRUSTED_PROXIES: ${NMS_SUBNET_PREFIX:-172.30.57}.10
+    TZ: ${TZ:-UTC}
+  volumes:
+    # Signing keys, generated secrets, config backups and worker lockfiles.
+    - ./backend/storage:/app/storage
+    - ./backend/audit_reports:/app/audit_reports
+    - ./backend/audit_anchors:/app/audit_anchors
+  networks: [nms]
+  logging: &logging
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: nms_yota_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-nms_db_yota}
+      # Matches the en_US text ordering of the original database.
+      POSTGRES_INITDB_ARGS: "--locale-provider=icu --icu-locale=en-US"
+      TZ: ${TZ:-UTC}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-1GB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
+      - -c
+      - max_wal_size=${PG_MAX_WAL_SIZE:-8GB}
+    shm_size: 256mb
+    ports:
+      # Localhost only, for backups and psql. The app reaches it on the Docker network.
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - nms_yota_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-nms_db_yota}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [nms]
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: nms_yota_redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [nms]
+    logging: *logging
+
+  backend:
+    <<: *backend
+    container_name: nms_yota_backend
+    command: ["api"]
+    ports:
+      - "${BACKEND_PORT:-3010}:3010"
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request,sys; r=json.load(urllib.request.urlopen('http://127.0.0.1:3010/api/health', timeout=4)); sys.exit(r.get('database') != 'connected')"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 60s
+
+  poller:
+    <<: *backend
+    container_name: nms_yota_poller
+    command: ["poller"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  compliance:
+    <<: *backend
+    container_name: nms_yota_compliance
+    command: ["compliance"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # Optional: docker compose --profile syslog up -d
+  syslog:
+    <<: *backend
+    container_name: nms_yota_syslog
+    command: ["syslog"]
+    profiles: [syslog]
+    ports:
+      - "${SYSLOG_PORT:-514}:514/udp"
+    depends_on:
+      backend: { condition: service_healthy }
+
+  frontend:
+    build: ./frontend
+    image: netorbit-frontend:latest
+    container_name: nms_yota_frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      backend: { condition: service_healthy }
+    networks:
+      nms:
+        ipv4_address: ${NMS_SUBNET_PREFIX:-172.30.57}.10
+    logging: *logging
+
+networks:
+  nms:
+    ipam:
+      config:
+        # Must not overlap any network your devices are on.
+        - subnet: ${NMS_SUBNET_PREFIX:-172.30.57}.0/24
+
+volumes:
+  nms_yota_pgdata:

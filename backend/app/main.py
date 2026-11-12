@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -132,10 +133,22 @@ async def lifespan(app: FastAPI):
     audit.install()
 
     async with AsyncSessionLocal() as session:
-        # Seed admin user
-        result = await session.execute(select(User).where(User.username == "admin"))
+        # First boot only: create the initial administrator when no account
+        # exists at all. Checking for any user, not for the name "admin",
+        # means a renamed or deleted admin is not silently recreated with
+        # the default password on the next restart.
+        result = await session.execute(select(User.id).limit(1))
         if result.scalar_one_or_none() is None:
-            session.add(User(username="admin", hashed_password=hash_password("admin123"), role="admin", is_active=True))
+            session.add(User(
+                username=settings.INITIAL_ADMIN_USERNAME,
+                hashed_password=hash_password(settings.INITIAL_ADMIN_PASSWORD),
+                role="admin",
+                is_active=True,
+            ))
+            logging.getLogger("nms").warning(
+                "First boot: created administrator %r. Change its password after signing in.",
+                settings.INITIAL_ADMIN_USERNAME,
+            )
 
         # Seed default SNMP credential
         result = await session.execute(select(Credential).where(Credential.name == "SNMP-Public"))
