@@ -21,6 +21,15 @@ import {
   ActionMenu, TextField, SelectField, useToast, friendlyError,
 } from '../components/ui'
 
+// Deleting at least this many devices asks for DELETE to be typed.
+const BULK_TYPE_TO_CONFIRM = 10
+
+function namePreview(devices, shown = 3) {
+  const names = devices.slice(0, shown).map(deviceName)
+  const rest = devices.length - names.length
+  return rest > 0 ? `${names.join(', ')} and ${rest} more` : names.join(', ')
+}
+
 const VIEW_KEY = 'nms_inventory_view'
 
 const EMPTY_FORM = { ip_address: '', hostname: '', vendor: '', model: '', credential_ids: [] }
@@ -90,11 +99,15 @@ export default function Inventory() {
   const [loadError, setLoadError] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false)
   const { deviceStatuses } = useRealtime()
   const navigate = useNavigate()
   const toast = useToast()
   const [loading, setLoading] = useState(true)
 
+  // What is typed, and what the list is filtered by. The list changes only
+  // when the user clicks Search or presses Enter, not on every keystroke.
+  const [searchDraft, setSearchDraft] = useState('')
   const [globalSearch, setGlobalSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [columnFilters, setColumnFilters] = useState(EMPTY_COL_FILTERS)
@@ -190,6 +203,7 @@ export default function Inventory() {
     try {
       await api.delete(`/devices/${confirmDelete.id}`)
       toast.success('Device removed', `${deviceName(confirmDelete)} was deleted.`)
+      setSelectedIds((s) => { const n = new Set(s); n.delete(confirmDelete.id); return n })
       setConfirmDelete(null)
       loadDevices()
     } catch (err) {
@@ -290,6 +304,35 @@ export default function Inventory() {
     return list
   }, [devices, scopeIds, deviceStatuses, loadedAt, globalSearch, statusFilter, columnFilters, sortKey, sortDir])
 
+  /* Bulk actions apply only to selected devices the current filters show, so
+     nothing hidden off-screen is deleted or scanned by accident. */
+  const visibleSelected = useMemo(
+    () => filtered.filter((d) => selectedIds.has(d.id)),
+    [filtered, selectedIds],
+  )
+  const hiddenSelectedCount = selectedIds.size - visibleSelected.length
+
+  const handleBulkDelete = async () => {
+    const targets = visibleSelected
+    if (targets.length === 0) return
+    setDeleting(true)
+    try {
+      const res = await api.post('/devices/bulk-delete', { device_ids: targets.map((d) => d.id) })
+      const n = res.data.deleted
+      toast.success(
+        `${n} device${n !== 1 ? 's' : ''} deleted`,
+        'They were removed from inventory along with their monitoring history.',
+      )
+      setSelectedIds(new Set())
+      setConfirmBulkDelete(false)
+      loadDevices()
+    } catch (err) {
+      toast.error('Unable to delete devices', friendlyError(err))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const toggleSelectAll = () => {
     if (selectedIds.size === filtered.length) setSelectedIds(new Set())
     else setSelectedIds(new Set(filtered.map((d) => d.id)))
@@ -312,12 +355,15 @@ export default function Inventory() {
   const clearFilters = () => {
     setColumnFilters(EMPTY_COL_FILTERS)
     setGlobalSearch('')
+    setSearchDraft('')
     setStatusFilter('all')
   }
 
   /* An auditor scans and deletes, but the server refuses it adding devices or
      running discovery, and logs every refusal. */
   const canAdd = !isAuditor(user)
+  // The same roles the server allows to delete devices.
+  const canDelete = user?.role === 'admin' || user?.role === 'auditor'
   const colSpan = COLUMNS.length + 3
 
   /* Hoisted so List and Grid render the identical empty state rather than each
@@ -373,8 +419,10 @@ export default function Inventory() {
 
         <TableToolbar>
           <SearchInput
-            value={globalSearch}
-            onChange={setGlobalSearch}
+            value={searchDraft}
+            onChange={setSearchDraft}
+            onSearch={(q) => { setSearchDraft(q.trim()); setGlobalSearch(q.trim()) }}
+            onClear={() => { setSearchDraft(''); setGlobalSearch('') }}
             placeholder="Search IP, name, vendor, model, credential…"
             className="flex-1 min-w-[240px] max-w-md"
           />
@@ -462,15 +510,33 @@ export default function Inventory() {
           <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
             {selectedIds.size > 0 && (
               <>
-                <span className="ui-meta ui-num">{selectedIds.size} selected</span>
+                <span className="ui-meta ui-num">
+                  {visibleSelected.length} selected
+                  {hiddenSelectedCount > 0 && ` · ${hiddenSelectedCount} hidden by filters`}
+                </span>
                 <Button
                   size="sm"
                   icon={ScanLine}
                   loading={scanningIds.size > 0}
-                  onClick={() => forceScan([...selectedIds])}
+                  disabled={visibleSelected.length === 0}
+                  onClick={() => forceScan(visibleSelected.map((d) => d.id))}
                   style={{ background: 'var(--accent-dim)', borderColor: 'var(--accent)', color: 'var(--accent-text)' }}
                 >
                   Scan selected
+                </Button>
+                {canDelete && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={Trash2}
+                    disabled={visibleSelected.length === 0 || deleting}
+                    onClick={() => setConfirmBulkDelete(true)}
+                  >
+                    Delete selected
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                  Deselect
                 </Button>
               </>
             )}
@@ -794,6 +860,18 @@ export default function Inventory() {
             ? `${deviceName(confirmDelete)} will be removed from inventory along with its monitoring history. This cannot be undone.`
             : ''
         }
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        onClose={() => { if (!deleting) setConfirmBulkDelete(false) }}
+        onConfirm={handleBulkDelete}
+        loading={deleting}
+        icon={Trash2}
+        title={`Delete ${visibleSelected.length} device${visibleSelected.length !== 1 ? 's' : ''}?`}
+        confirmLabel={`Delete ${visibleSelected.length} device${visibleSelected.length !== 1 ? 's' : ''}`}
+        confirmText={visibleSelected.length >= BULK_TYPE_TO_CONFIRM ? 'DELETE' : undefined}
+        message={`${namePreview(visibleSelected)} will be removed from inventory along with their monitoring history. This cannot be undone.`}
       />
     </>
   )

@@ -18,6 +18,22 @@ from app.models.user import User
 router = APIRouter()
 
 _ALLOWED_ROLES = {"admin", "operator"}
+DEFAULT_SSH_PORT = 22
+
+
+def _parse_port(value) -> int | None:
+    """The requested SSH port, 22 when none is given, None when invalid."""
+    if value in (None, ""):
+        return DEFAULT_SSH_PORT
+    if isinstance(value, bool):
+        return None
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(value, float) and value != port:
+        return None
+    return port if 1 <= port <= 65535 else None
 
 
 def _ws_actor(ws: WebSocket, user: User | None, claimed: str | None = None):
@@ -114,6 +130,7 @@ async def ws_ssh(ws: WebSocket, device_id: int):
     token = auth_msg.get("token", "")
     ssh_user = auth_msg.get("ssh_user") or ""
     ssh_pass = auth_msg.get("ssh_pass") or ""
+    ssh_port = _parse_port(auth_msg.get("ssh_port"))
 
     user = await _get_current_user(token)
     if not user:
@@ -169,6 +186,17 @@ async def ws_ssh(ws: WebSocket, device_id: int):
 
     target = device.label
 
+    if ssh_port is None:
+        await audit.record_standalone(
+            "ssh.session.failed", actor=actor,
+            object_type="device", object_id=device_id, object_label=target,
+            outcome=audit.OUTCOME_FAILURE,
+            detail={"reason": "invalid port", "requested_port": str(auth_msg.get("ssh_port"))[:20]},
+        )
+        await ws.send_text("\r\n\x1b[31mError: SSH port must be a number from 1 to 65535.\x1b[0m\r\n")
+        await ws.close()
+        return
+
     # Use inline credentials if provided, otherwise fall back to saved profile
     if ssh_user:
         username = ssh_user
@@ -199,10 +227,11 @@ async def ws_ssh(ws: WebSocket, device_id: int):
         "credential_source": cred_source,
         "credential": cred_name,
         "host": device.ip_address,
+        "port": ssh_port,
     }
 
     host = device.ip_address
-    await ws.send_text(f"\r\nConnecting to {host} as {username}...\r\n")
+    await ws.send_text(f"\r\nConnecting to {host} port {ssh_port} as {username}...\r\n")
 
     ssh_client = paramiko.SSHClient()
     if os.path.exists(_KNOWN_HOSTS_PATH):
@@ -215,6 +244,9 @@ async def ws_ssh(ws: WebSocket, device_id: int):
             None,
             lambda: ssh_client.connect(
                 hostname=host,
+                # paramiko keys known_hosts by "[host]:port" for any port but
+                # 22, so each port's host key is trusted and checked separately.
+                port=ssh_port,
                 username=username,
                 password=password,
                 timeout=10,
@@ -230,7 +262,7 @@ async def ws_ssh(ws: WebSocket, device_id: int):
             detail={**session_context, "reason": "host key mismatch -- possible MITM"},
         )
         await ws.send_text(
-            f"\r\n\x1b[31mHost key for {host} does not match the previously trusted key -- "
+            f"\r\n\x1b[31mHost key for {host} port {ssh_port} does not match the previously trusted key -- "
             f"possible MITM. Connection refused. ({e})\x1b[0m\r\n"
         )
         await ws.close()

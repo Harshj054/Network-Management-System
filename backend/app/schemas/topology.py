@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from app.schemas.device import DeviceOut
 
@@ -23,8 +25,11 @@ class LinkOut(BaseModel):
 
 
 class ScanRequest(BaseModel):
-    subnet: str
+    # The target as typed: "10.0.0.5", "10.0.0.0/24" or "10.0.0.0-10.0.3.255".
+    subnet: str = Field(max_length=2000)
     credential_id: int | None = None
+    # Which Discovery page method produced `subnet`. None accepts any mix.
+    method: Literal["ip", "subnet", "range"] | None = None
 
 
 class ScanResult(BaseModel):

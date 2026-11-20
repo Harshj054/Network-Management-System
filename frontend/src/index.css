@@ -546,6 +546,12 @@ code, .font-mono {
   cursor: pointer;
 }
 .ui-search .ui-search-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* The browser's own clear button would sit beside ours. */
+.ui-search > input::-webkit-search-cancel-button,
+.ui-search > input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+/* Field plus a Search button, when the caller passes onSearch. */
+.ui-search-group { display: flex; align-items: stretch; gap: 6px; }
+.ui-search-group .ui-search-submit { flex-shrink: 0; }
 
 /* Checkbox / radio */
 .ui-check {

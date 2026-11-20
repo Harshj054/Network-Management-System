@@ -1,18 +1,25 @@
 import { Search, X } from 'lucide-react'
 
-/** Search field with leading icon and a clear affordance once it has a value. */
+/**
+ * Search field with leading icon and a clear affordance once it has a value.
+ *
+ * With `onSearch`, a Search button is added beside the field; clicking it or
+ * pressing Enter calls `onSearch(value)`.
+ */
 export default function SearchInput({
   value,
   onChange,
   onClear,
+  onSearch,
+  searchLabel = 'Search',
   placeholder = 'Search…',
   className = '',
   style,
   ariaLabel,
   ...rest
 }) {
-  return (
-    <div className={`ui-search ${className}`} style={style}>
+  const field = (
+    <div className={onSearch ? 'ui-search flex-1 min-w-0' : `ui-search ${className}`} style={onSearch ? undefined : style}>
       <Search size={14} aria-hidden="true" />
       <input
         type="search"
@@ -36,5 +43,22 @@ export default function SearchInput({
         </button>
       )}
     </div>
+  )
+
+  if (!onSearch) return field
+
+  return (
+    <form
+      role="search"
+      className={`ui-search-group ${className}`}
+      style={style}
+      onSubmit={(e) => { e.preventDefault(); onSearch(value) }}
+    >
+      {field}
+      <button type="submit" className="ui-btn ui-btn-primary ui-search-submit">
+        <Search size={14} aria-hidden="true" />
+        {searchLabel}
+      </button>
+    </form>
   )
 }

@@ -3,7 +3,7 @@ import ipaddress
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -192,10 +192,16 @@ async def create_device(
 ):
     refuse_if_restricted(user, "Ask an administrator to add devices")
     data = body.model_dump(exclude={"credential_ids"})
-    device = Device(**data)
+    credentials = []
+    if body.credential_ids:
+        credentials = list((await db.execute(
+            select(Credential).where(Credential.id.in_(body.credential_ids))
+        )).scalars().all())
+    # Set before the insert. Calling _attach_credentials on the new row made
+    # SQLAlchemy lazy-load its empty collection outside the async context,
+    # which failed every manual add with a 500 (MissingGreenlet).
+    device = Device(**data, credentials=credentials)
     db.add(device)
-    await db.flush()
-    await _attach_credentials(db, device, body.credential_ids)
     await db.commit()
     await db.refresh(device)
     return device
@@ -229,6 +235,73 @@ async def update_device(
     await db.commit()
     await db.refresh(device)
     return device
+
+
+BULK_DELETE_LIMIT = 1000
+
+
+class BulkDeleteRequest(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=BULK_DELETE_LIMIT)
+
+
+def _label(device: Device) -> str:
+    return (device.display_name or "").strip() or (device.hostname or "").strip() or device.ip_address
+
+
+def _name_list(labels: list[str], shown: int = 5) -> str:
+    head = ", ".join(labels[:shown])
+    return head if len(labels) <= shown else f"{head} and {len(labels) - shown} more"
+
+
+@router.post("/bulk-delete")
+async def bulk_delete_devices(
+    body: BulkDeleteRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(["admin", "auditor"])),
+):
+    """Delete several devices in one transaction: all of them, or none.
+
+    Each device goes through the ORM, as a single delete does, so the audit
+    trail records every one individually. Their metrics, alerts, syslogs and
+    links go with them through the foreign keys' ON DELETE CASCADE.
+    """
+    ids = set(body.device_ids)
+
+    # A device outside the account's scope is reported as missing, the same
+    # 404 a single delete gives, so this cannot be used to probe for devices.
+    visible = await allowed_device_ids(db, user)
+    if visible is not None:
+        ids_visible = ids & visible
+    else:
+        ids_visible = ids
+    devices = (
+        await db.execute(select(Device).where(Device.id.in_(ids_visible)))
+    ).scalars().all()
+    missing = len(ids) - len(devices)
+    if missing:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail=(f"1 of the selected devices no longer exists. " if missing == 1 else
+                    f"{missing} of the selected devices no longer exist. ")
+                   + "Reload the inventory and try again. Nothing was deleted.",
+        )
+
+    writable = await actionable_device_ids(db, user)
+    if writable is not None:
+        view_only = sorted((d for d in devices if d.id not in writable), key=_label)
+        if view_only:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail=f"You have view-only access to {len(view_only)} of the selected "
+                       f"device{'s' if len(view_only) != 1 else ''}: "
+                       f"{_name_list([_label(d) for d in view_only])}. "
+                       f"Deselect them and try again. Nothing was deleted.",
+            )
+
+    for device in devices:
+        await db.delete(device)
+    await db.commit()
+    return {"deleted": len(devices)}
 
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)

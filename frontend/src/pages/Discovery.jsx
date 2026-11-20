@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api from '../api'
-import { Radar, CheckCircle2, XCircle, HelpCircle, Server, Loader2, ArrowRight } from 'lucide-react'
+import {
+  Radar, CheckCircle2, XCircle, HelpCircle, Server, Loader2, ArrowRight, CircleStop,
+} from 'lucide-react'
 import {
   PageHeader, Button, Card, CardHeader, StatusBadge, TableContainer, TableFooter,
-  Value, EmptyState, Callout, TableSkeleton, TextField, SelectField, useToast,
-  friendlyError,
+  Value, EmptyState, Callout, TableSkeleton, TextField, SelectField, SegmentedControl,
+  ConfirmDialog, useToast, friendlyError,
 } from '../components/ui'
 
 const RESULT_ICON = {
@@ -20,18 +22,167 @@ const RESULT_STATUS = {
   error: 'error',
 }
 
+// Matches MAX_SCAN_ADDRESSES on the server: a whole /16.
+const MAX_ADDRESSES = 65536
+// Scans at least this big ask before they start.
+const CONFIRM_ABOVE = 4096
+// Rows drawn at once. A /16 has 65,536 results and drawing them all stalls the page.
+const ROW_LIMIT = 2000
+// Results this many or fewer open on "All"; bigger scans open on "Responding".
+const SHOW_ALL_UP_TO = 1024
+// Until the server says otherwise; DISCOVERY_CONCURRENCY in .env.
+const DEFAULT_CONCURRENCY = 128
+
+const METHODS = [
+  { key: 'ip', label: 'Single IP' },
+  { key: 'subnet', label: 'Subnet' },
+  { key: 'range', label: 'IP range' },
+]
+
+const fmt = (n) => Number(n).toLocaleString()
+
+/** An IPv4 address as a number, or null. */
+function ipv4ToInt(text) {
+  const t = text.trim()
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(t)) return null
+  const parts = t.split('.').map(Number)
+  if (parts.some((p) => p > 255)) return null
+  return ((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3]
+}
+
+const looksIpv6 = (text) => text.includes(':')
+
+/** How many hosts a subnet holds, as the scanner counts them, or null. */
+function subnetHosts(text) {
+  const m = text.trim().match(/^([^/]+)\/(\d{1,2})$/)
+  if (!m || ipv4ToInt(m[1]) === null) return null
+  const prefix = Number(m[2])
+  if (prefix > 32) return null
+  const size = 2 ** (32 - prefix)
+  return size > 2 ? size - 2 : size
+}
+
+function tooMany(count) {
+  return `That is ${fmt(count)} addresses. One scan can cover at most ${fmt(MAX_ADDRESSES)} (a /16).`
+}
+
+/**
+ * What the form would scan: the target string sent to the server, how many
+ * addresses it covers, and what is wrong with it. IPv6 is passed through for
+ * the server to check, with no count.
+ */
+function describeTarget(method, { ip, subnet, rangeStart, rangeEnd }) {
+  if (method === 'ip') {
+    const v = ip.trim()
+    if (!v) return { target: '', count: 0, error: '' }
+    if (looksIpv6(v)) return { target: v, count: null, error: '' }
+    if (ipv4ToInt(v) === null) return { target: v, count: 0, error: 'Enter a valid IP address, such as 192.168.1.10.' }
+    return { target: v, count: 1, error: '' }
+  }
+
+  if (method === 'subnet') {
+    const v = subnet.trim()
+    if (!v) return { target: '', count: 0, error: '' }
+    const parts = v.split(/[\s,;]+/).filter(Boolean)
+    if (parts.some(looksIpv6)) return { target: v, count: null, error: '' }
+    let count = 0
+    for (const part of parts) {
+      const hosts = subnetHosts(part)
+      if (hosts === null) {
+        return { target: v, count: 0, error: `“${part}” is not a subnet. Use CIDR form, such as 192.168.1.0/24.` }
+      }
+      count += hosts
+    }
+    if (count > MAX_ADDRESSES) return { target: v, count, error: tooMany(count) }
+    return { target: v, count, error: '' }
+  }
+
+  const start = rangeStart.trim()
+  const end = rangeEnd.trim()
+  if (!start || !end) return { target: '', count: 0, error: '', startError: '', endError: '' }
+  const target = `${start}-${end}`
+  if (looksIpv6(start) || looksIpv6(end)) return { target, count: null, error: '' }
+  const a = ipv4ToInt(start)
+  const b = ipv4ToInt(end)
+  if (a === null || b === null) {
+    return {
+      target, count: 0, error: 'invalid',
+      startError: a === null ? 'Enter a valid IP address.' : '',
+      endError: b === null ? 'Enter a valid IP address.' : '',
+    }
+  }
+  if (b < a) return { target, count: 0, error: 'order', endError: 'The end IP must not come before the start IP.' }
+  const count = b - a + 1
+  if (count > MAX_ADDRESSES) return { target, count, error: 'size', endError: tooMany(count) }
+  return { target, count, error: '' }
+}
+
+/** "about 4 min", from addresses and hosts probed at once (a dead host costs about a second). */
+function estimate(count, concurrency) {
+  const seconds = Math.ceil(count / Math.max(1, concurrency)) * 1.05 + 3
+  return `about ${duration(seconds)}`
+}
+
+function duration(seconds) {
+  const s = Math.max(1, Math.round(seconds))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  return `${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+/** Split "a - b", "a–b" or "a to b" pasted into one box. */
+function splitPastedRange(text) {
+  const m = text.trim().match(/^(\S+?)\s*(?:-|–|—|\s+to\s+)\s*(\S+)$/i)
+  if (!m) return null
+  const [, a, b] = m
+  const okA = ipv4ToInt(a) !== null || looksIpv6(a)
+  const okB = ipv4ToInt(b) !== null || looksIpv6(b)
+  return okA && okB ? [a, b] : null
+}
+
 export default function Discovery() {
+  const [method, setMethod] = useState('subnet')
+  const [ip, setIp] = useState('')
   const [subnet, setSubnet] = useState('192.168.1.0/24')
+  const [rangeStart, setRangeStart] = useState('')
+  const [rangeEnd, setRangeEnd] = useState('')
   const [credentialId, setCredentialId] = useState('')
   const [credentials, setCredentials] = useState([])
   const [results, setResults] = useState([])
   const [scanning, setScanning] = useState(false)
+  const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [scannedSubnet, setScannedSubnet] = useState('')
+  const [scannedTarget, setScannedTarget] = useState('')
+  const [concurrency, setConcurrency] = useState(DEFAULT_CONCURRENCY)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [stopped, setStopped] = useState(false)
+  const [resultFilter, setResultFilter] = useState('all')
   const pollRef = useRef(null)
   const navigate = useNavigate()
   const toast = useToast()
+
+  const plan = describeTarget(method, { ip, subnet, rangeStart, rangeEnd })
+  const canStart = Boolean(plan.target) && !plan.error
+
+  const showResults = (data, wasStopped) => {
+    setResults(data)
+    setStopped(Boolean(wasStopped))
+    setResultFilter(data.length > SHOW_ALL_UP_TO ? 'responding' : 'all')
+  }
+
+  /** Put a target from the server back into the form, on reload mid-scan. */
+  const restoreTarget = (m, target) => {
+    if (!target) return
+    if (m === 'ip') { setMethod('ip'); setIp(target) }
+    else if (m === 'range') {
+      const parts = splitPastedRange(target)
+      setMethod('range')
+      if (parts) { setRangeStart(parts[0]); setRangeEnd(parts[1]) }
+    } else { setMethod('subnet'); setSubnet(target) }
+  }
 
   useEffect(() => {
     api.get('/credentials')
@@ -40,13 +191,20 @@ export default function Discovery() {
       .finally(() => setLoading(false))
 
     api.get('/discovery/scan/status').then((r) => {
+      if (r.data.concurrency) setConcurrency(r.data.concurrency)
       if (r.data.running) {
         setScanning(true)
-        setSubnet(r.data.subnet || subnet)
-        setScannedSubnet(r.data.subnet || subnet)
+        setStatus(r.data)
+        setStopping(Boolean(r.data.stopping))
+        restoreTarget(r.data.method, r.data.subnet)
+        setScannedTarget(r.data.subnet || '')
         startPolling()
       } else if (r.data.results_count > 0) {
-        api.get('/discovery/scan/results').then((res) => setResults(res.data)).catch(() => {})
+        setScannedTarget(r.data.subnet || '')
+        restoreTarget(r.data.method, r.data.subnet)
+        api.get('/discovery/scan/results')
+          .then((res) => showResults(res.data, r.data.stopped))
+          .catch(() => {})
       }
     }).catch(() => {})
 
@@ -58,44 +216,98 @@ export default function Discovery() {
     pollRef.current = setInterval(async () => {
       try {
         const s = await api.get('/discovery/scan/status')
+        setStatus(s.data)
         if (!s.data.running) {
           clearInterval(pollRef.current)
           setScanning(false)
+          setStopping(false)
           const r = await api.get('/discovery/scan/results')
-          setResults(r.data)
+          showResults(r.data, s.data.stopped)
           const up = r.data.filter((x) => x.status === 'up').length
-          toast.success('Discovery complete', `${up} of ${r.data.length} addresses responded.`)
+          if (s.data.stopped) {
+            toast.success('Discovery stopped', `${fmt(up)} of ${fmt(r.data.length)} checked addresses responded.`)
+          } else {
+            toast.success('Discovery complete', `${fmt(up)} of ${fmt(r.data.length)} addresses responded.`)
+          }
         }
       } catch { /* keep polling; a transient failure is not fatal */ }
     }, 2000)
   }
 
+  const requestScan = () => {
+    if (!canStart) return
+    if (plan.count !== null && plan.count > CONFIRM_ABOVE) setConfirmOpen(true)
+    else runScan()
+  }
+
   const runScan = async () => {
+    setConfirmOpen(false)
     setError('')
     setResults([])
+    setStopped(false)
+    setStatus({ progress: 0, total: plan.count || 0, up_count: 0, phase: 'scanning' })
     setScanning(true)
-    setScannedSubnet(subnet)
+    setScannedTarget(plan.target)
     try {
       await api.post('/discovery/scan', {
-        subnet,
+        subnet: plan.target,
+        method,
         credential_id: credentialId ? Number(credentialId) : null,
       })
       startPolling()
     } catch (err) {
       setError(friendlyError(err, 'The discovery scan could not be started.'))
       setScanning(false)
+      setStatus(null)
     }
+  }
+
+  const stopScan = async () => {
+    setStopping(true)
+    try {
+      await api.post('/discovery/scan/stop')
+    } catch (err) {
+      setStopping(false)
+      toast.error('Could not stop the scan', friendlyError(err, 'Try again.'))
+    }
+  }
+
+  const onRangeStartChange = (value) => {
+    const parts = splitPastedRange(value)
+    if (parts) { setRangeStart(parts[0]); setRangeEnd(parts[1]) }
+    else setRangeStart(value)
   }
 
   const upCount = results.filter((r) => r.status === 'up').length
   const otherCount = results.length - upCount
   const snmpCreds = credentials.filter((c) => c.type === 'snmp_v2c' || c.type === 'snmp_v3')
 
+  const sorted = [...results].sort((a, b) => (a.status === 'up' ? 0 : 1) - (b.status === 'up' ? 0 : 1))
+  const filtered = resultFilter === 'responding' ? sorted.filter((r) => r.status === 'up') : sorted
+  const shown = filtered.slice(0, ROW_LIMIT)
+
+  const countText = plan.count === null
+    ? 'IPv6 target. The server checks the size when the scan starts.'
+    : plan.count > 0 && !plan.error
+      ? `${fmt(plan.count)} address${plan.count !== 1 ? 'es' : ''} · ${estimate(plan.count, concurrency)}`
+      : null
+
+  // Progress while scanning.
+  const total = status?.total || 0
+  const done = status?.progress || 0
+  const pct = total ? Math.min(100, (done / total) * 100) : 0
+  const elapsed = status?.elapsed_seconds
+  const saving = status?.phase === 'saving'
+  const remaining = elapsed && done > 0 && done < total ? ((total - done) * elapsed) / done : null
+
+  const disabled = scanning
+  const scanLabel = scanning ? 'Scanning…' : 'Run active scan'
+
   return (
     <div className="anim-fade-up flex flex-col flex-1 min-h-0">
       <PageHeader
         title="Discovery"
-        subtitle="Sweep a subnet for live hosts and fingerprint them over SNMP"
+        subtitle="Sweep an address, subnet or range for live hosts and fingerprint them over SNMP"
         actions={
           results.length > 0 && !scanning
             ? <Button icon={Server} iconRight={ArrowRight} onClick={() => navigate('/inventory')}>
@@ -108,44 +320,116 @@ export default function Discovery() {
       {/* Scan configuration */}
       <Card className="p-5 mb-4">
         <CardHeader title="Scan configuration" />
-        <div className="flex flex-wrap items-end gap-4 mt-4">
-          <TextField
-            label="Target subnet"
-            required
-            value={subnet}
-            onChange={(e) => setSubnet(e.target.value)}
-            placeholder="192.168.1.0/24"
-            disabled={scanning}
-            help="CIDR range to sweep. Every address in range is tracked afterwards."
-            className="flex-1 min-w-[220px]"
-          />
-          <SelectField
-            label="Credential profile"
-            value={credentialId}
-            onChange={(e) => setCredentialId(e.target.value)}
-            disabled={scanning}
-            help={snmpCreds.length === 0
-              ? 'No SNMP profiles configured yet.'
-              : 'Used for SNMP fingerprinting of responding hosts.'}
-            className="min-w-[220px]"
-          >
-            <option value="">All SNMP credentials</option>
-            {snmpCreds.map((c) => (
-              <option key={c.id} value={c.id}>{c.name} ({c.type})</option>
-            ))}
-          </SelectField>
-          <div className="pb-[22px]">
-            <Button
-              variant="primary"
-              icon={Radar}
-              onClick={runScan}
-              loading={scanning}
-              disabled={!subnet.trim()}
-            >
-              {scanning ? 'Scanning…' : 'Run active scan'}
-            </Button>
+        <form
+          onSubmit={(e) => { e.preventDefault(); requestScan() }}
+          className="mt-4"
+        >
+          <div className="mb-4">
+            <p className="ui-label" id="scan-method-label">Scan by</p>
+            <SegmentedControl
+              ariaLabel="Scan by"
+              value={method}
+              onChange={(m) => { if (!disabled) setMethod(m) }}
+              items={METHODS.map((m) => ({ ...m, title: disabled ? 'A scan is running' : undefined }))}
+            />
           </div>
-        </div>
+
+          <div className="flex flex-wrap items-start gap-4">
+            {method === 'ip' && (
+              <TextField
+                key="ip"
+                label="IP address"
+                required
+                value={ip}
+                onChange={(e) => setIp(e.target.value)}
+                placeholder="192.168.1.10"
+                disabled={disabled}
+                error={plan.error || undefined}
+                help={countText || 'One address to ping and fingerprint.'}
+                className="flex-1 min-w-[220px]"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            )}
+
+            {method === 'subnet' && (
+              <TextField
+                key="subnet"
+                label="Target subnet"
+                required
+                value={subnet}
+                onChange={(e) => setSubnet(e.target.value)}
+                placeholder="192.168.1.0/24"
+                disabled={disabled}
+                error={plan.error || undefined}
+                help={countText || 'CIDR range to sweep. Every address in range is tracked afterwards.'}
+                className="flex-1 min-w-[220px]"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            )}
+
+            {method === 'range' && (
+              <>
+                <TextField
+                  key="range-start"
+                  label="Start IP"
+                  required
+                  value={rangeStart}
+                  onChange={(e) => onRangeStartChange(e.target.value)}
+                  placeholder="192.168.50.0"
+                  disabled={disabled}
+                  error={plan.startError || undefined}
+                  help={countText || 'First address to scan. Pasting “start-end” fills both boxes.'}
+                  className="flex-1 min-w-[180px]"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <TextField
+                  key="range-end"
+                  label="End IP"
+                  required
+                  value={rangeEnd}
+                  onChange={(e) => setRangeEnd(e.target.value)}
+                  placeholder="192.168.100.255"
+                  disabled={disabled}
+                  error={plan.endError || undefined}
+                  help={plan.endError ? undefined : 'Last address, included in the scan.'}
+                  className="flex-1 min-w-[180px]"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </>
+            )}
+
+            <SelectField
+              label="Credential profile"
+              value={credentialId}
+              onChange={(e) => setCredentialId(e.target.value)}
+              disabled={disabled}
+              help={snmpCreds.length === 0
+                ? 'No SNMP profiles configured yet.'
+                : 'Used for SNMP fingerprinting of responding hosts.'}
+              className="min-w-[220px]"
+            >
+              <option value="">All SNMP credentials</option>
+              {snmpCreds.map((c) => (
+                <option key={c.id} value={c.id}>{c.name} ({c.type})</option>
+              ))}
+            </SelectField>
+            <div style={{ paddingTop: 22 }}>
+              <Button
+                type="submit"
+                variant="primary"
+                icon={Radar}
+                loading={scanning}
+                disabled={!canStart || scanning}
+              >
+                {scanLabel}
+              </Button>
+            </div>
+          </div>
+        </form>
         {error && <div className="mt-4"><Callout tone="danger" icon={XCircle}>{error}</Callout></div>}
       </Card>
 
@@ -156,21 +440,51 @@ export default function Discovery() {
             <Loader2 size={18} className="animate-spin shrink-0" style={{ color: 'var(--accent-text)' }} aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                Scanning <span className="font-mono">{scannedSubnet || subnet}</span>
+                {saving ? 'Saving results for ' : stopping ? 'Stopping scan of ' : 'Scanning '}
+                <span className="font-mono">{scannedTarget}</span>
               </p>
-              <p className="ui-meta">Pinging hosts and running SNMP fingerprinting. Results appear when the sweep finishes.</p>
+              <p className="ui-meta" aria-live="polite">
+                {saving
+                  ? `Adding ${fmt(done)} checked addresses to inventory.`
+                  : stopping
+                    ? `Finishing the hosts already being checked. ${fmt(done)} of ${fmt(total)} checked so far.`
+                    : <>
+                        Checked <span className="ui-num">{fmt(done)}</span> of <span className="ui-num">{fmt(total)}</span>
+                        {' · '}<span className="ui-num" style={{ color: 'var(--success)' }}>{fmt(status?.up_count || 0)}</span> responding
+                        {elapsed != null && <> · {duration(elapsed)} elapsed</>}
+                        {remaining != null && <> · about {duration(remaining)} left</>}
+                      </>}
+              </p>
             </div>
-            <StatusBadge status="running" />
+            {!saving && (
+              <Button
+                variant="ghost"
+                icon={CircleStop}
+                onClick={stopScan}
+                loading={stopping}
+                disabled={stopping}
+              >
+                {stopping ? 'Stopping…' : 'Stop scan'}
+              </Button>
+            )}
           </div>
           <div
             className="mt-3 rounded-full overflow-hidden"
-            style={{ height: 3, background: 'var(--bg-hover)' }}
+            style={{ height: 4, background: 'var(--bg-hover)' }}
             role="progressbar"
-            aria-label="Discovery scan in progress"
+            aria-label="Discovery scan progress"
+            aria-valuemin={0}
+            aria-valuemax={total || undefined}
+            aria-valuenow={saving ? undefined : done}
           >
             <div
-              className="h-full anim-pulse"
-              style={{ width: '100%', background: 'var(--accent)', opacity: 0.6 }}
+              className={`h-full ${saving || !total ? 'anim-pulse' : ''}`}
+              style={{
+                width: saving || !total ? '100%' : `${pct}%`,
+                background: 'var(--accent)',
+                opacity: saving || !total ? 0.6 : 1,
+                transition: 'width 0.6s ease',
+              }}
             />
           </div>
         </Card>
@@ -183,22 +497,37 @@ export default function Discovery() {
             {[
               { label: 'Hosts responding', value: upCount, color: 'var(--success)', sub: 'Saved to inventory' },
               { label: 'No response', value: otherCount, color: 'var(--warning)', sub: 'Tracked as unknown' },
-              { label: 'Addresses scanned', value: results.length, color: 'var(--accent-text)', sub: scannedSubnet || subnet },
+              { label: stopped ? 'Addresses checked' : 'Addresses scanned', value: results.length, color: 'var(--accent-text)', sub: scannedTarget },
             ].map((s) => (
               <Card key={s.label} className="p-4">
                 <p className="ui-eyebrow">{s.label}</p>
                 <p className="ui-num font-semibold leading-none mt-2" style={{ fontSize: 24, color: s.color }}>
-                  {s.value}
+                  {fmt(s.value)}
                 </p>
                 <p className="ui-meta mt-2 truncate font-mono">{s.sub}</p>
               </Card>
             ))}
           </div>
           <p className="ui-meta mb-4 leading-relaxed">
-            All {results.length} addresses in <span className="font-mono">{scannedSubnet || subnet}</span> are now
-            tracked in inventory. The poller re-checks unknown addresses every 30 seconds and promotes them to{' '}
+            {stopped
+              ? <>The scan of <span className="font-mono">{scannedTarget}</span> was stopped. The {fmt(results.length)} addresses
+                  it checked are now tracked in inventory; the rest were not scanned.</>
+              : <>All {fmt(results.length)} addresses in <span className="font-mono">{scannedTarget}</span> are now
+                  tracked in inventory.</>}
+            {' '}The poller re-checks unknown addresses every 30 seconds and promotes them to{' '}
             <span style={{ color: 'var(--success)' }}>online</span> automatically once they respond.
           </p>
+          <div className="mb-3">
+            <SegmentedControl
+              ariaLabel="Show results"
+              value={resultFilter}
+              onChange={setResultFilter}
+              items={[
+                { key: 'responding', label: 'Responding', count: fmt(upCount) },
+                { key: 'all', label: 'All addresses', count: fmt(results.length) },
+              ]}
+            />
+          </div>
         </>
       )}
 
@@ -208,8 +537,10 @@ export default function Discovery() {
         /* footer prop, not a child — children scroll, the footer must not. */
         footer={results.length > 0 ? (
           <TableFooter
-            left={`${results.length} address${results.length !== 1 ? 'es' : ''} scanned`}
-            right={`${upCount} responding · ${otherCount} unknown`}
+            left={shown.length < filtered.length
+              ? `Showing the first ${fmt(shown.length)} of ${fmt(filtered.length)} · the rest are in inventory`
+              : `${fmt(results.length)} address${results.length !== 1 ? 'es' : ''} ${stopped ? 'checked' : 'scanned'}`}
+            right={`${fmt(upCount)} responding · ${fmt(otherCount)} unknown`}
           />
         ) : null}
       >
@@ -219,10 +550,16 @@ export default function Discovery() {
           <EmptyState
             icon={Radar}
             title="No discovery results yet"
-            description="Enter a subnet above and run an active scan. Responding hosts are added to inventory automatically."
+            description="Enter an IP address, subnet or range above and run an active scan. Responding hosts are added to inventory automatically."
           />
         ) : results.length === 0 ? (
           <TableSkeleton rows={5} columns={6} />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={HelpCircle}
+            title="No host responded"
+            description="None of the scanned addresses answered a ping. Choose “All addresses” to see every one."
+          />
         ) : (
           <table className="ui-table">
             <thead>
@@ -236,31 +573,46 @@ export default function Discovery() {
               </tr>
             </thead>
             <tbody>
-              {[...results]
-                .sort((a) => (a.status === 'up' ? -1 : 1))
-                .map((r, i) => {
-                  const Icon = RESULT_ICON[r.status] || HelpCircle
-                  const tone = r.status === 'up' ? 'var(--success)' : r.status === 'error' ? 'var(--danger)' : 'var(--warning)'
-                  return (
-                    <tr key={`${r.ip}-${i}`}>
-                      <td><Icon size={15} style={{ color: tone }} aria-hidden="true" /></td>
-                      <td className="ui-cell-primary ui-cell-mono">{r.ip}</td>
-                      <td><Value>{r.hostname}</Value></td>
-                      <td><Value>{r.vendor}</Value></td>
-                      <td><Value>{r.model}</Value></td>
-                      <td>
-                        <span className="flex items-center gap-2">
-                          <StatusBadge status={RESULT_STATUS[r.status] || 'unknown'} />
-                          <span className="ui-meta truncate">{r.detail || ''}</span>
-                        </span>
-                      </td>
-                    </tr>
-                  )
-                })}
+              {shown.map((r, i) => {
+                const Icon = RESULT_ICON[r.status] || HelpCircle
+                const tone = r.status === 'up' ? 'var(--success)' : r.status === 'error' ? 'var(--danger)' : 'var(--warning)'
+                return (
+                  <tr key={`${r.ip}-${i}`}>
+                    <td><Icon size={15} style={{ color: tone }} aria-hidden="true" /></td>
+                    <td className="ui-cell-primary ui-cell-mono">{r.ip}</td>
+                    <td><Value>{r.hostname}</Value></td>
+                    <td><Value>{r.vendor}</Value></td>
+                    <td><Value>{r.model}</Value></td>
+                    <td>
+                      <span className="flex items-center gap-2">
+                        <StatusBadge status={RESULT_STATUS[r.status] || 'unknown'} />
+                        <span className="ui-meta truncate">{r.detail || ''}</span>
+                      </span>
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         )}
       </TableContainer>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={runScan}
+        tone="primary"
+        icon={Radar}
+        title={`Scan ${fmt(plan.count || 0)} addresses?`}
+        confirmLabel="Start scan"
+        message={
+          <>
+            This scans <span className="font-mono">{plan.target}</span> and takes {estimate(plan.count || 0, concurrency)}.
+            Every address is added to inventory: hosts that respond as devices, the rest as unknown
+            addresses the poller keeps checking. You can stop the scan while it runs.
+          </>
+        }
+      />
     </div>
   )
 }

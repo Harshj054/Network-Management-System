@@ -18,8 +18,10 @@ Architecture:
 
 import asyncio
 import ipaddress
+import os
 import re
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -31,6 +33,12 @@ from app.core.security import decrypt_value
 from app.models.device import Device
 from app.models.credential import Credential
 from app.models.installed_software import InstalledSoftware
+
+# Hosts probed at once. A dead address costs about a second of ping timeout,
+# so a full /16 takes roughly 65,536 / this many seconds.
+SCAN_CONCURRENCY = max(1, int(os.environ.get("DISCOVERY_CONCURRENCY", "128")))
+# Existing addresses are looked up this many at a time when saving results.
+_LOOKUP_CHUNK = 5000
 
 
 # ---------------------------------------------------------------------------
@@ -417,17 +425,25 @@ async def scan_host(ip: str, communities: list[tuple[int, str]], credential_id: 
     }
 
 
-async def run_scan(subnet: str, credential_id: int | None = None) -> list[dict]:
+async def run_scan(
+    subnet: str,
+    credential_id: int | None = None,
+    on_result: Callable[[dict], None] | None = None,
+    stop: asyncio.Event | None = None,
+    on_saving: Callable[[], None] | None = None,
+) -> list[dict]:
     """
-    Main entry point. Scans an entire subnet concurrently.
+    Main entry point. Scans every address in the target concurrently.
 
     Algorithm:
       1. Load SNMP community strings from the credentials table.
          If a specific credential_id is given, prioritize it.
-      2. Expand the CIDR into usable host addresses.
-      3. Fan-out: launch up to 50 concurrent ping+SNMP tasks using a semaphore.
-      4. Collect results, upsert discovered devices into the DB.
-      5. Return the full result list.
+      2. Expand the subnets, ranges and addresses into host addresses.
+      3. Fan out SCAN_CONCURRENCY workers that ping+SNMP one host each.
+         `on_result` is told about every finished host, for progress.
+         Setting `stop` makes the workers finish the host in hand and quit.
+      4. Upsert what was scanned into the DB.
+      5. Return the result list, in address order.
     """
     # Load credential communities
     communities: list[tuple[int, str]] = []
@@ -454,25 +470,68 @@ async def run_scan(subnet: str, credential_id: int | None = None) -> list[dict]:
     if not hosts:
         return [{"ip": subnet[:64], "status": "error", "detail": "No hosts in range"}]
 
-    # Concurrent scan with semaphore
-    sem = asyncio.Semaphore(50)
+    # A fixed pool pulling from a shared index, rather than one task per
+    # address: a /16 is 65,536 addresses, and a stop has to take effect
+    # without cancelling every queued coroutine.
+    slots: list[dict | None] = [None] * len(hosts)
+    next_index = 0
 
-    async def throttled_scan(ip):
-        async with sem:
-            return await scan_host(ip, communities, credential_id)
+    async def worker():
+        nonlocal next_index
+        while not (stop and stop.is_set()):
+            i = next_index
+            if i >= len(hosts):
+                return
+            next_index += 1
+            try:
+                r = await scan_host(hosts[i], communities, credential_id)
+            except Exception as exc:  # one bad host must not end the scan
+                r = {"ip": hosts[i], "status": "error", "detail": str(exc)[:200]}
+            slots[i] = r
+            if on_result:
+                on_result(r)
 
-    results = await asyncio.gather(*[throttled_scan(ip) for ip in hosts])
+    await asyncio.gather(*[worker() for _ in range(min(SCAN_CONCURRENCY, len(hosts)))])
+    results = [r for r in slots if r is not None]
+    if on_saving:
+        on_saving()
+
+    # Installed software via hrSWInstalledName walks, for every live host at
+    # once rather than one after another: a walk that gets no answer costs
+    # its full timeout, and a large range can have hundreds of live hosts.
+    walk_sem = asyncio.Semaphore(SCAN_CONCURRENCY)
+
+    async def software_of(r: dict) -> list[str]:
+        cred_id = r.get("_credential_id")
+        community = next((c for cid, c in communities if cid == cred_id), communities[0][1] if communities else "public")
+        async with walk_sem:
+            try:
+                return await snmp_walk(r["ip"], community, OID_HR_SW_INSTALLED)
+            except Exception:
+                return []
+
+    live = [r for r in results if r["status"] == "up"]
+    software = dict(zip(
+        (r["ip"] for r in live),
+        await asyncio.gather(*[software_of(r) for r in live]),
+    ))
 
     # Upsert all hosts into DB — alive ones with full info, non-responding as unknown
     async with AsyncSessionLocal() as session:
+        silent = [r["ip"] for r in results if r["status"] != "up"]
+        known: set[str] = set()
+        for start in range(0, len(silent), _LOOKUP_CHUNK):
+            chunk = silent[start:start + _LOOKUP_CHUNK]
+            rows = await session.execute(select(Device.ip_address).where(Device.ip_address.in_(chunk)))
+            known.update(row[0] for row in rows)
+        now = datetime.now(timezone.utc)
+
         for r in results:
             if r["status"] == "up":
                 cred_id = r.pop("_credential_id", None)
                 device = await upsert_device(session, r["ip"], r, cred_id)
 
-                # Discover installed software via hrSWInstalledName walk
-                community = next((c for cid, c in communities if cid == cred_id), communities[0][1] if communities else "public")
-                sw_names = await snmp_walk(r["ip"], community, OID_HR_SW_INSTALLED)
+                sw_names = software.get(r["ip"])
                 if sw_names:
                     existing = await session.execute(
                         select(InstalledSoftware.software_name).where(InstalledSoftware.device_id == device.id)
@@ -484,8 +543,11 @@ async def run_scan(subnet: str, credential_id: int | None = None) -> list[dict]:
                             session.add(InstalledSoftware(device_id=device.id, software_name=name, discovered_at=now))
             else:
                 r.pop("_credential_id", None)
-                # Store non-responding IPs as unknown so the poller monitors them
-                await upsert_unknown_device(session, r["ip"])
+                # Store non-responding IPs as unknown so the poller monitors
+                # them. Same rule as upsert_unknown_device, looked up in bulk.
+                if r["ip"] not in known:
+                    known.add(r["ip"])
+                    session.add(Device(ip_address=r["ip"], status="unknown", created_at=now, updated_at=now))
         await session.commit()
 
     return results

@@ -122,21 +122,16 @@ alembic upgrade head
 cd ../frontend
 npm install
 
-# 7. Start everything
-cd ..
-bash start.sh
+# 7. Start the services (see Running Services below)
 ```
 
 ---
 
 ## Running Services
 
+With Docker, `./start-yota.sh` starts everything. Without Docker, run each service:
+
 ```bash
-# Start all services at once
-bash start.sh
-
-# Or start individually:
-
 # Backend (from backend/ with venv active)
 uvicorn app.main:app --host 0.0.0.0 --port 3010 --reload
 

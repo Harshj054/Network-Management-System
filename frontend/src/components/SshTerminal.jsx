@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { RotateCcw, LogIn, User, Lock } from 'lucide-react'
+import { RotateCcw, LogIn, User, Lock, Hash } from 'lucide-react'
 
 // The terminal keeps its own dark canvas regardless of the application theme —
 // a shell should not change colour when the UI theme is toggled. These two
@@ -15,6 +15,26 @@ const TERMINAL_INPUT = {
   color: '#e8e6e3',
 }
 
+const DEFAULT_PORT = 22
+// The last port used for each device is remembered in this browser.
+const portKey = (deviceId) => `nms_ssh_port_${deviceId}`
+
+function readSavedPort(deviceId) {
+  try {
+    const n = Number(localStorage.getItem(portKey(deviceId)))
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? String(n) : String(DEFAULT_PORT)
+  } catch {
+    return String(DEFAULT_PORT)
+  }
+}
+
+function validPort(value) {
+  const text = String(value).trim()
+  if (!/^\d+$/.test(text)) return null
+  const n = Number(text)
+  return n >= 1 && n <= 65535 ? n : null
+}
+
 export default function SshTerminal({ deviceId, token, savedCred }) {
   const containerRef = useRef(null)
   const termRef = useRef(null)
@@ -24,6 +44,8 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
   const [phase, setPhase] = useState('login')
   const [username, setUsername] = useState(savedCred?.username || '')
   const [password, setPassword] = useState('')
+  const [port, setPort] = useState(() => readSavedPort(deviceId))
+  const portNumber = validPort(port)
   /* Pre-selected when the device has a linked SSH profile: the point of
      attaching one is not to retype it. Still a deliberate Connect click
      rather than an automatic session, and unticking reveals the manual
@@ -91,6 +113,7 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
         token,
         ssh_user: !useProfileCreds && username ? username : null,
         ssh_pass: !useProfileCreds && username ? password : null,
+        ssh_port: portNumber ?? DEFAULT_PORT,
       }))
       term.writeln('\x1b[90m--- Establishing SSH session... ---\x1b[0m')
       setPhase('connected')
@@ -130,6 +153,8 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
 
   const handleConnect = (e) => {
     e.preventDefault()
+    if (portNumber === null) return
+    try { localStorage.setItem(portKey(deviceId), String(portNumber)) } catch { /* not remembered */ }
     setPhase('connecting')
     // Small delay to let React render the container div before we try to use it
     setTimeout(() => setConnectTrigger((c) => c + 1), 50)
@@ -239,7 +264,41 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
             </>
           )}
 
-          <button type="submit" className="ui-btn ui-btn-primary ui-btn-block">
+          <div>
+            <label htmlFor="ssh-port" className="block text-[11.5px] font-medium mb-1.5" style={{ color: '#8a8580' }}>
+              Port
+            </label>
+            <div className="relative flex items-center">
+              <Hash size={14} className="absolute left-3" style={{ color: '#6a655f' }} aria-hidden="true" />
+              <input
+                id="ssh-port"
+                type="text"
+                inputMode="numeric"
+                value={port}
+                onChange={(e) => setPort(e.target.value.replace(/[^\d]/g, '').slice(0, 5))}
+                className="ui-input font-mono"
+                style={{
+                  ...TERMINAL_INPUT,
+                  ...(portNumber === null ? { borderColor: '#f7768e', boxShadow: '0 0 0 1px #f7768e' } : null),
+                }}
+                placeholder="22"
+                required
+                autoComplete="off"
+                aria-invalid={portNumber === null || undefined}
+                aria-describedby="ssh-port-help"
+              />
+            </div>
+            <p id="ssh-port-help" className="text-[10.5px] mt-1" style={{ color: portNumber === null ? '#f7768e' : '#6a655f' }}>
+              {portNumber === null ? 'Enter a port from 1 to 65535.' : 'Default is 22. Remembered for this device.'}
+            </p>
+          </div>
+
+          <button
+            type="submit"
+            className="ui-btn ui-btn-primary ui-btn-block"
+            disabled={portNumber === null}
+            style={portNumber === null ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+          >
             <LogIn size={15} aria-hidden="true" />
             Connect
           </button>

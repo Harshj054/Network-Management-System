@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import Button from './Button'
@@ -185,7 +185,17 @@ export default function Modal({
  * Defaults to the danger treatment so a "delete" prompt can never be mistaken
  * for a routine one.
  */
-export function ConfirmDialog({
+/**
+ * `confirmText`, when given, must be typed exactly before the confirm button
+ * is enabled. Kept for actions that destroy a lot at once.
+ */
+export function ConfirmDialog(props) {
+  // Mounted only while open, so the typed confirmation starts empty every time.
+  if (!props.open) return null
+  return <ConfirmDialogBody {...props} />
+}
+
+function ConfirmDialogBody({
   open,
   onClose,
   onConfirm,
@@ -196,7 +206,13 @@ export function ConfirmDialog({
   tone = 'danger',
   loading = false,
   icon,
+  confirmText,
 }) {
+  const [typed, setTyped] = useState('')
+  const inputId = useId()
+  const blocked = Boolean(confirmText) && typed.trim() !== confirmText
+  const submit = () => { if (!blocked && !loading) onConfirm() }
+
   return (
     <Modal
       open={open}
@@ -210,8 +226,9 @@ export function ConfirmDialog({
           <Button variant="ghost" onClick={onClose} disabled={loading}>{cancelLabel}</Button>
           <Button
             variant={tone === 'danger' ? 'dangerSolid' : 'primary'}
-            onClick={onConfirm}
+            onClick={submit}
             loading={loading}
+            disabled={blocked}
           >
             {confirmLabel}
           </Button>
@@ -221,6 +238,25 @@ export function ConfirmDialog({
       <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
         {message}
       </p>
+      {confirmText && (
+        <form
+          className="mt-4"
+          onSubmit={(e) => { e.preventDefault(); submit() }}
+        >
+          <label htmlFor={inputId} className="ui-label">
+            Type <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{confirmText}</span> to confirm
+          </label>
+          <input
+            id={inputId}
+            className="ui-input font-mono mt-1.5"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={loading}
+          />
+        </form>
+      )}
     </Modal>
   )
 }

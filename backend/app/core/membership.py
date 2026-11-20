@@ -18,8 +18,11 @@ from dataclasses import dataclass, field
 
 KIND_SUBNET, KIND_RANGE, KIND_IP, KIND_DEVICE = "subnet", "range", "ip", "device"
 
-# The most addresses one scan request may cover, the existing /20 limit.
-MAX_SCAN_ADDRESSES = 4094
+# The most addresses one scan request may cover: a whole /16.
+MAX_SCAN_ADDRESSES = 65536
+
+# How a discovery scan's target was entered on the Discovery page.
+SCAN_METHOD_IP, SCAN_METHOD_SUBNET, SCAN_METHOD_RANGE = "ip", "subnet", "range"
 
 Interval = tuple[int, int, int]  # version, first address, last address
 
@@ -97,8 +100,10 @@ def expand_scan_targets(text: str) -> list[str]:
     parsed = [parse_entry(part) for part in split_entries(text)]
     if not parsed:
         raise ValueError("Enter an IP address, range or subnet to scan")
-    if sum(p.address_count for p in parsed) > MAX_SCAN_ADDRESSES + 2 * len(parsed):
-        raise ValueError(f"Too many addresses to scan at once (the limit is {MAX_SCAN_ADDRESSES})")
+    if scan_address_count(text) > MAX_SCAN_ADDRESSES:
+        raise ValueError(
+            f"Too many addresses to scan at once (the limit is {MAX_SCAN_ADDRESSES:,}, a /16)"
+        )
 
     seen: dict[str, None] = {}
     for p in parsed:
@@ -111,6 +116,42 @@ def expand_scan_targets(text: str) -> list[str]:
             for n in range(first, last + 1):
                 seen[str(cls(n))] = None
     return list(seen)
+
+
+def check_scan_method(method: str | None, text: str) -> None:
+    """Refuse a target that does not match the method chosen for it.
+
+    No method means the free-form box older clients send, which takes any mix.
+    """
+    if method is None:
+        return
+    parts = split_entries(text)
+    if not parts:
+        raise ValueError("Enter an IP address, range or subnet to scan")
+    parsed = [parse_entry(part) for part in parts]
+    if method == SCAN_METHOD_IP:
+        if len(parsed) != 1 or parsed[0].kind != KIND_IP:
+            raise ValueError("Enter one IP address, such as 192.168.1.10")
+    elif method == SCAN_METHOD_SUBNET:
+        if any(p.kind != KIND_SUBNET for p in parsed):
+            raise ValueError("Enter a subnet in CIDR form, such as 192.168.1.0/24")
+    elif method == SCAN_METHOD_RANGE:
+        # A range whose start and end are the same address reads back as one IP.
+        if len(parsed) != 1 or parsed[0].kind not in (KIND_RANGE, KIND_IP):
+            raise ValueError("Enter a start and an end IP address")
+    else:
+        raise ValueError(f"Unknown scan method “{method}”")
+
+
+def scan_address_count(text: str) -> int:
+    """How many addresses expand_scan_targets would return, without expanding."""
+    total = 0
+    for p in (parse_entry(part) for part in split_entries(text)):
+        count = p.address_count
+        if p.kind == KIND_SUBNET and count > 2:
+            count -= 2  # network and broadcast, as ip_network.hosts() skips them
+        total += count
+    return total
 
 
 def format_interval(interval: Interval) -> str:

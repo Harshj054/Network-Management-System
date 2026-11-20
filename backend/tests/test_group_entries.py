@@ -15,7 +15,9 @@ from app.core.membership import (
     Rules,
     build_rules,
     compute_membership,
+    check_scan_method,
     expand_scan_targets,
+    scan_address_count,
     find_conflicts,
     parse_entry,
     split_entries,
@@ -116,7 +118,40 @@ def test_scan_targets_cover_ranges_and_refuse_too_many():
     assert expand_scan_targets("10.0.0.1-3,10.0.0.9") == ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.9"]
     assert len(expand_scan_targets("10.0.0.0/30")) == 2
     with pytest.raises(ValueError):
-        expand_scan_targets("10.0.0.0/16")
+        expand_scan_targets("10.0.0.0/15")
+
+
+def test_scan_limit_is_a_slash_16():
+    assert len(expand_scan_targets("10.20.0.0/16")) == 65534
+    whole = expand_scan_targets("10.20.0.0-10.20.255.255")
+    assert len(whole) == 65536 and whole[0] == "10.20.0.0" and whole[-1] == "10.20.255.255"
+    with pytest.raises(ValueError):
+        expand_scan_targets("10.20.0.0-10.21.0.0")
+
+
+def test_range_keeps_dot_zero_and_dot_255():
+    hosts = expand_scan_targets("192.168.50.0-192.168.100.255")
+    assert len(hosts) == 13056
+    assert "192.168.51.0" in hosts and "192.168.51.255" in hosts
+    assert scan_address_count("192.168.50.0-192.168.100.255") == 13056
+    assert scan_address_count("10.0.0.0/24") == 254
+    assert scan_address_count("10.0.0.5") == 1
+
+
+def test_scan_method_must_match_the_target():
+    check_scan_method(None, "10.0.0.1-3,10.0.1.0/24")
+    check_scan_method("ip", "10.0.0.7")
+    check_scan_method("subnet", "10.0.0.0/24")
+    check_scan_method("range", "10.0.0.0-10.0.3.255")
+    check_scan_method("range", "10.0.0.9-10.0.0.9")
+    for method, text in [
+        ("ip", "10.0.0.0/24"), ("ip", "10.0.0.1-5"), ("ip", "10.0.0.1,10.0.0.2"),
+        ("subnet", "10.0.0.7"), ("subnet", "10.0.0.1-9"),
+        ("range", "10.0.0.0/24"), ("range", "10.0.0.1-2,10.0.0.5-6"),
+        ("bogus", "10.0.0.1"),
+    ]:
+        with pytest.raises(ValueError):
+            check_scan_method(method, text)
 
 
 # ── Through the API ──

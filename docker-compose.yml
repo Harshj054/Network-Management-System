@@ -25,6 +25,8 @@ x-backend: &backend
     METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
     POLLER_SNMP_CONCURRENCY: ${POLLER_SNMP_CONCURRENCY:-512}
     POLLER_PING_CONCURRENCY: ${POLLER_PING_CONCURRENCY:-128}
+    # Hosts a discovery scan probes at once. A full /16 takes about 65,536 / this seconds.
+    DISCOVERY_CONCURRENCY: ${DISCOVERY_CONCURRENCY:-128}
     POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
     COMPLIANCE_INTERVAL_SECONDS: ${COMPLIANCE_INTERVAL_SECONDS:-3600}
     # Only nginx may set X-Forwarded-For, so the audit trail records real client addresses.
