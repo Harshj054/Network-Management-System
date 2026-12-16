@@ -21,16 +21,59 @@ x-backend: &backend
     ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
     INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-admin}
     INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-admin123}
-    # The poller deletes raw samples older than this. Its built-in default is 7.
+    # Retention per detail level, in days (RFP #23). The rollup worker
+    # applies them; raw samples go a whole day partition at a time.
+    # METRICS_RETENTION_DAYS is the older name for the raw period.
     METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+    METRICS_RETENTION_RAW_DAYS: ${METRICS_RETENTION_RAW_DAYS:-${METRICS_RETENTION_DAYS:-30}}
+    METRICS_RETENTION_5M_DAYS: ${METRICS_RETENTION_5M_DAYS:-35}
+    METRICS_RETENTION_1H_DAYS: ${METRICS_RETENTION_1H_DAYS:-400}
+    METRICS_RETENTION_1D_DAYS: ${METRICS_RETENTION_1D_DAYS:-1825}
     POLLER_SNMP_CONCURRENCY: ${POLLER_SNMP_CONCURRENCY:-512}
     POLLER_PING_CONCURRENCY: ${POLLER_PING_CONCURRENCY:-128}
     # Hosts a discovery scan probes at once. A full /16 takes about 65,536 / this seconds.
     DISCOVERY_CONCURRENCY: ${DISCOVERY_CONCURRENCY:-128}
     POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
+    # v2: per-component schedules and polling policies (RFP #18, #19).
+    # legacy: the original fixed-interval loop, kept as a fallback.
+    POLLER_SCHEDULER: ${POLLER_SCHEDULER:-v2}
+    # v2: threshold profiles with hysteresis (Task 2.2). legacy: the old alert_rules.
+    ALARM_ENGINE: ${ALARM_ENGINE:-v2}
     COMPLIANCE_INTERVAL_SECONDS: ${COMPLIANCE_INTERVAL_SECONDS:-3600}
+    # SLA standings and link SLAs (Tasks 3.2, 3.3), run by the compliance worker.
+    SLA_INTERVAL_SECONDS: ${SLA_INTERVAL_SECONDS:-300}
+    # Rule engine, sigma thresholds and alarm workflow ticks (Tasks 4.1, 4.2, 4.4).
+    RULES_TICK_SECONDS: ${RULES_TICK_SECONDS:-30}
+    WORKFLOW_TICK_SECONDS: ${WORKFLOW_TICK_SECONDS:-15}
+    # Third-party event history kept this long (Task 4.3).
+    EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-90}
+    # Notification dispatch (Task 5.1). Scripts run only from NOTIFY_SCRIPT_DIR.
+    NOTIFY_TICK_SECONDS: ${NOTIFY_TICK_SECONDS:-20}
+    NOTIFY_LOG_RETENTION_DAYS: ${NOTIFY_LOG_RETENTION_DAYS:-90}
+    NOTIFY_SCRIPT_DIR: ${NOTIFY_SCRIPT_DIR:-/app/storage/notify_scripts}
+    # Telnet consoles (Task 5.2). Cleartext: set to false to turn them off.
+    TELNET_ENABLED: ${TELNET_ENABLED:-true}
+    # Discovery probes and topology passes (Tasks 6.1, 6.2): connections and
+    # devices in flight at once.
+    DISCOVERY_PROBE_CONCURRENCY: ${DISCOVERY_PROBE_CONCURRENCY:-64}
+    TOPOLOGY_CONCURRENCY: ${TOPOLOGY_CONCURRENCY:-16}
+    TOPOLOGY_TICK_SECONDS: ${TOPOLOGY_TICK_SECONDS:-60}
+    # WAN QoS (Task 8.1): the NMS-side ICMP probe (ten echoes per device per run).
+    WAN_QOS_NMS_ICMP: ${WAN_QOS_NMS_ICMP:-true}
+    WAN_QOS_ECHOES: ${WAN_QOS_ECHOES:-10}
+    # Scheduled reports (Task 9.2): folders a delivery target may write to.
+    # Mount NFS/SMB shares under one of these on the host side.
+    REPORT_DELIVERY_ROOTS: ${REPORT_DELIVERY_ROOTS:-/app/storage/report_exports}
+    REPORT_SCHEDULE_TICK_SECONDS: ${REPORT_SCHEDULE_TICK_SECONDS:-60}
+    # OT diode receiver (Task 10.2). The container always listens on 5515/udp;
+    # OT_RECEIVER_PORT is the host port. OT_REORDER_SECONDS: how long a missing
+    # datagram may still arrive late before it is declared a gap.
+    OT_DROP_DIR: ${OT_DROP_DIR:-/app/storage/ot_inbox}
+    OT_REORDER_SECONDS: ${OT_REORDER_SECONDS:-2}
     # Only nginx may set X-Forwarded-For, so the audit trail records real client addresses.
     AUDIT_TRUSTED_PROXIES: ${NMS_SUBNET_PREFIX:-172.30.57}.10
+    # Ports the device web UI proxy serves on, one per open web UI.
+    WEBUI_PROXY_PORTS: ${WEBUI_PROXY_PORTS:-3100-3149}
     TZ: ${TZ:-UTC}
   volumes:
     # Signing keys, generated secrets, config backups and worker lockfiles.
@@ -118,6 +161,54 @@ services:
     depends_on:
       backend: { condition: service_healthy }
 
+  # Third-party event APIs, polled on each source's schedule (Task 4.3).
+  event_poller:
+    <<: *backend
+    container_name: nms_yota_event_poller
+    command: ["event_poller"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # Notification dispatch (Task 5.1): pop-ups, audio, scripts, SNMP traps,
+  # webhooks. No email or SMS.
+  notifier:
+    <<: *backend
+    container_name: nms_yota_notifier
+    command: ["notifier"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # Scheduled L2/L3 topology discovery: LLDP, CDP, FDP, SONMP, MAC forwarding
+  # tables and subnets (RFP #2, #29). The schedule is set in the UI and is off
+  # until an administrator turns it on.
+  topology:
+    <<: *backend
+    container_name: nms_yota_topology
+    command: ["topology"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # 5-minute, hourly and daily summaries of the metrics, raw partitions and
+  # retention (RFP #23, #17).
+  rollup:
+    <<: *backend
+    container_name: nms_yota_rollup
+    command: ["rollup"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # Device web UIs, loaded by the NMS server rather than the user's browser.
+  # Each open web UI is served on its own port from this range, so a device
+  # page is a separate origin from the NMS and cannot read its login.
+  webproxy:
+    <<: *backend
+    container_name: nms_yota_webproxy
+    command: ["webproxy"]
+    ports:
+      - "${WEBUI_PROXY_PORTS:-3100-3149}:${WEBUI_PROXY_PORTS:-3100-3149}"
+    depends_on:
+      backend: { condition: service_healthy }
+
   # Optional: docker compose --profile syslog up -d
   syslog:
     <<: *backend
@@ -126,6 +217,19 @@ services:
     profiles: [syslog]
     ports:
       - "${SYSLOG_PORT:-514}:514/udp"
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # One-way OT ingestion through a data diode (Task 10.2): UDP datagrams
+  # and/or a file-drop folder, never answered. Enable with --profile ot.
+  # For a file-replicating diode, mount its output folder at OT_DROP_DIR.
+  ot_receiver:
+    <<: *backend
+    container_name: nms_yota_ot_receiver
+    command: ["ot_receiver"]
+    profiles: [ot]
+    ports:
+      - "${OT_RECEIVER_PORT:-5515}:5515/udp"
     depends_on:
       backend: { condition: service_healthy }
 

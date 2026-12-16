@@ -14,3 +14,13 @@ export function hiddenFromUser(user, path) {
 export function homePath(user) {
   return isAuditor(user) ? '/inventory' : '/'
 }
+
+/** Which Reports tabs this account has: on-demand reports cover the whole
+    estate (not for accounts limited to their groups); schedules are for admins
+    (edit) and auditors (read). */
+export function reportAccess(user) {
+  return {
+    reports: Boolean(user) && !user.restricted,
+    schedules: ['admin', 'auditor'].includes(user?.role),
+  }
+}

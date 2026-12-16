@@ -24,7 +24,9 @@ import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+
+from app import audit
 
 # Re-use the app's DB machinery
 from app.core.membership import expand_scan_targets
@@ -33,6 +35,11 @@ from app.core.security import decrypt_value
 from app.models.device import Device
 from app.models.credential import Credential
 from app.models.installed_software import InstalledSoftware
+from app.models.subnet_group import SubnetGroupEntry
+
+# Keep in sync with ENTRY_WRITE_LOCK in app/api/routes/subnet_groups.py: a
+# scan that pins devices must not race a group edit over the same entries.
+ENTRY_WRITE_LOCK = 7_204_115
 
 # Hosts probed at once. A dead address costs about a second of ping timeout,
 # so a full /16 takes roughly 65,536 / this many seconds.
@@ -140,12 +147,22 @@ async def snmp_walk(ip: str, community: str, oid: str, timeout: int = 5) -> list
         return []
 
 
-async def snmp_fingerprint(ip: str, community: str) -> dict:
-    sys_descr, sys_name, sys_location = await asyncio.gather(
-        snmp_get(ip, community, OID_SYS_DESCR),
-        snmp_get(ip, community, OID_SYS_NAME),
-        snmp_get(ip, community, OID_SYS_LOCATION),
-    )
+async def snmp_fingerprint(ip: str, community) -> dict:
+    """sysDescr/sysName/sysLocation. ``community`` is a v2c string or an
+    SnmpAuth (Task 6.1: SNMPv3 credentials go through pysnmp's USM)."""
+    from app.snmp.auth import SnmpAuth, as_str, get as v3_get
+    if isinstance(community, SnmpAuth) and community.version == "3":
+        got = await v3_get(ip, community, [OID_SYS_DESCR, OID_SYS_NAME, OID_SYS_LOCATION])
+        sys_descr, sys_name, sys_location = (as_str(got[o]) for o in
+                                             (OID_SYS_DESCR, OID_SYS_NAME, OID_SYS_LOCATION))
+    else:
+        if isinstance(community, SnmpAuth):
+            community = community.community
+        sys_descr, sys_name, sys_location = await asyncio.gather(
+            snmp_get(ip, community, OID_SYS_DESCR),
+            snmp_get(ip, community, OID_SYS_NAME),
+            snmp_get(ip, community, OID_SYS_LOCATION),
+        )
     vendor, model = parse_sys_descr(sys_descr or "")
     return {
         "hostname": sys_name,
@@ -385,6 +402,48 @@ async def upsert_device(session, ip: str, info: dict, credential_id: int | None)
     return device
 
 
+async def _pin_devices_to_group(session, addresses: list[str], group_id: int) -> tuple[int, int]:
+    """Pin every scanned address into group_id, moving it from any other group.
+
+    Returns (added, moved). Group membership stays derived from entries; a
+    pinned device entry is how an exact discovered IP joins a group.
+    """
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ENTRY_WRITE_LOCK})
+
+    device_ids: set[int] = set()
+    unique = list(dict.fromkeys(addresses))
+    for start in range(0, len(unique), _LOOKUP_CHUNK):
+        rows = await session.execute(
+            select(Device.id).where(Device.ip_address.in_(unique[start:start + _LOOKUP_CHUNK]))
+        )
+        device_ids.update(rows.scalars())
+    if not device_ids:
+        return 0, 0
+
+    ids = list(device_ids)
+    existing: dict[int, SubnetGroupEntry] = {}
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        rows = await session.execute(
+            select(SubnetGroupEntry).where(
+                SubnetGroupEntry.kind == "device",
+                SubnetGroupEntry.device_id.in_(ids[start:start + _LOOKUP_CHUNK]),
+            )
+        )
+        for entry in rows.scalars():
+            existing[entry.device_id] = entry
+
+    added = moved = 0
+    for device_id in ids:
+        entry = existing.get(device_id)
+        if entry is None:
+            session.add(SubnetGroupEntry(group_id=group_id, kind="device", device_id=device_id))
+            added += 1
+        elif entry.group_id != group_id:
+            entry.group_id = group_id
+            moved += 1
+    return added, moved
+
+
 # ---------------------------------------------------------------------------
 # 5. Main scan orchestrator
 # ---------------------------------------------------------------------------
@@ -399,17 +458,21 @@ async def scan_host(ip: str, communities: list[tuple[int, str]], credential_id: 
 
     info = {"hostname": None, "vendor": None, "model": None, "os_info": None}
 
+    snmp_version = None
     for cred_id, community in communities:
         result = await snmp_fingerprint(ip, community)
         if result.get("hostname") or result.get("vendor"):
             info = result
             credential_id = cred_id
+            snmp_version = getattr(community, "label", "v2c")
             break
 
     # SNMP sysDescr takes priority; TTL hint fills in when SNMP gives nothing
     os_info = info.get("os_info") or ttl_os_hint
 
     detail = f"Discovered: {info.get('vendor') or 'Unknown'} {info.get('model') or ''}".strip()
+    if snmp_version and snmp_version != "v2c":
+        detail += " · SNMPv3"
     if ttl_os_hint and not info.get("os_info"):
         detail += f" · TTL={ttl}"
 
@@ -431,6 +494,12 @@ async def run_scan(
     on_result: Callable[[dict], None] | None = None,
     stop: asyncio.Event | None = None,
     on_saving: Callable[[], None] | None = None,
+    group_id: int | None = None,
+    on_grouped: Callable[[dict], None] | None = None,
+    detect_services: bool = False,
+    on_probing: Callable[[int], None] | None = None,
+    csv_rows: list[dict] | None = None,
+    on_csv_applied: Callable[[dict], None] | None = None,
 ) -> list[dict]:
     """
     Main entry point. Scans every address in the target concurrently.
@@ -442,11 +511,13 @@ async def run_scan(
       3. Fan out SCAN_CONCURRENCY workers that ping+SNMP one host each.
          `on_result` is told about every finished host, for progress.
          Setting `stop` makes the workers finish the host in hand and quit.
-      4. Upsert what was scanned into the DB.
-      5. Return the result list, in address order.
+       4. Upsert what was scanned into the DB; when group_id is given, pin every
+          address (responding or not) into that group.
+       5. Return the result list, in address order.
     """
-    # Load credential communities
-    communities: list[tuple[int, str]] = []
+    # Load SNMP credentials: v2c communities and, since Task 6.1, v3 USM users.
+    from app.snmp.auth import SnmpAuth
+    communities: list[tuple[int, SnmpAuth]] = []
     async with AsyncSessionLocal() as session:
         query = select(Credential).where(Credential.type.in_(["snmp_v2c", "snmp_v3"]))
         result = await session.execute(query)
@@ -454,12 +525,9 @@ async def run_scan(
         if credential_id:
             creds = sorted(creds, key=lambda c: c.id != credential_id)
         for c in creds:
-            if c.community_string:
-                try:
-                    plain = decrypt_value(c.community_string)
-                except Exception:
-                    plain = c.community_string
-                communities.append((c.id, plain))
+            auth = SnmpAuth.from_credential(c, decrypt_value)
+            if auth is not None:
+                communities.append((c.id, auth))
 
     # Subnets, ranges and single addresses, capped to avoid accidental massive scans
     try:
@@ -503,10 +571,15 @@ async def run_scan(
 
     async def software_of(r: dict) -> list[str]:
         cred_id = r.get("_credential_id")
-        community = next((c for cid, c in communities if cid == cred_id), communities[0][1] if communities else "public")
+        auth = next((c for cid, c in communities if cid == cred_id),
+                    communities[0][1] if communities else SnmpAuth(version="2c", community="public"))
         async with walk_sem:
             try:
-                return await snmp_walk(r["ip"], community, OID_HR_SW_INSTALLED)
+                if auth.version == "3":
+                    from app.snmp.auth import as_str, walk as v3_walk
+                    rows = await v3_walk(r["ip"], auth, OID_HR_SW_INSTALLED, deadline=20)
+                    return [v for v in (as_str(val) for _, val in rows) if v]
+                return await snmp_walk(r["ip"], auth.community, OID_HR_SW_INSTALLED)
             except Exception:
                 return []
 
@@ -548,7 +621,58 @@ async def run_scan(
                 if r["ip"] not in known:
                     known.add(r["ip"])
                     session.add(Device(ip_address=r["ip"], status="unknown", created_at=now, updated_at=now))
+
+        grouped = moved = 0
+        if group_id is not None:
+            # Give the just-added unknown devices their ids before pinning.
+            await session.flush()
+            grouped, moved = await _pin_devices_to_group(
+                session, [r["ip"] for r in results], group_id
+            )
         await session.commit()
+
+    # CSV columns (Task 6.1): standard fields and custom fields, applied to
+    # the devices the scan has just saved. Unknown addresses are skipped.
+    if csv_rows:
+        from app.api.routes.custom_fields import apply_rows
+        async with AsyncSessionLocal() as session:
+            applied = await apply_rows(session, None, csv_rows)
+            await session.commit()
+        if on_csv_applied:
+            on_csv_applied(applied)
+
+    # Protocol and service detection (Task 6.1), live hosts only.
+    if detect_services:
+        import discovery_probes
+        live_ips = [r["ip"] for r in results if r["status"] == "up"]
+        if on_probing:
+            on_probing(len(live_ips))
+        found = await discovery_probes.probe_hosts(live_ips)
+        async with AsyncSessionLocal() as session:
+            ids = dict((await session.execute(
+                select(Device.ip_address, Device.id).where(Device.ip_address.in_(live_ips))
+            )).all()) if live_ips else {}
+            for ip, res in found.items():
+                if ip in ids:
+                    await discovery_probes.save_services(session, ids[ip], res)
+            await session.commit()
+        for r in results:
+            res = found.get(r["ip"])
+            if res:
+                r["services"] = sorted({s["service"] for s in res["services"]})
+                r["roles"] = res["roles"]
+
+    if group_id is not None:
+        if on_grouped:
+            on_grouped({"added": grouped, "moved": moved, "total": len(results)})
+        await audit.record_standalone(
+            "discovery.devices.grouped",
+            object_type="subnet_group", object_id=str(group_id), object_label=str(group_id),
+            detail={
+                "group_id": group_id, "subnet": subnet,
+                "address_count": len(results), "added_count": grouped, "moved_count": moved,
+            },
+        )
 
     return results
 

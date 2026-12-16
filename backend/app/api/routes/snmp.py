@@ -17,7 +17,11 @@ import ipaddress
 import re
 from datetime import datetime, timezone
 
+import json
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,9 +32,12 @@ from pysnmp.hlapi.asyncio import (
     ObjectType,
     SnmpEngine,
     UdpTransportTarget,
+    bulkWalkCmd,
     getCmd,
+    walkCmd,
 )
 
+from app import audit
 from app.api.deps import OPERATIONS_ROLES, require_role
 from app.core.access import allowed_device_ids
 from app.core.database import get_db
@@ -135,6 +142,16 @@ def _format_value(value, type_name: str) -> str:
     return value.prettyPrint()
 
 
+async def _check_scope(db: AsyncSession, user: User, target_ip: str) -> int | None:
+    device_id = (await db.execute(
+        select(Device.id).where(Device.ip_address == target_ip)
+    )).scalar_one_or_none()
+    scope = await allowed_device_ids(db, user)
+    if scope is not None and device_id not in scope:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Device not found")
+    return device_id
+
+
 @router.get("/get", response_model=SnmpGetResponse)
 async def snmp_get(
     ip: str = Query(..., description="IP address of the target device"),
@@ -155,13 +172,7 @@ async def snmp_get(
     target_ip = _validate_ip(ip)
     target_oid = _validate_oid(oid)
 
-    scope = await allowed_device_ids(db, user)
-    if scope is not None:
-        device_id = (await db.execute(
-            select(Device.id).where(Device.ip_address == target_ip)
-        )).scalar_one_or_none()
-        if device_id not in scope:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Device not found")
+    await _check_scope(db, user, target_ip)
 
     if not community.strip():
         raise HTTPException(
@@ -246,3 +257,113 @@ async def snmp_get(
         data_type=data_type,
         timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
+
+
+# ── Walk (Task 5.2, RFP #27) ────────────────────────────────────────────────
+#
+# GETNEXT or GETBULK through one subtree, streamed as NDJSON so the browser
+# shows rows as they arrive. Bounded three ways: a row cap (default 1,000,
+# at most 10,000), a wall-clock deadline, and the subtree itself (the walk
+# stops at the first OID outside it). Closing the request stops the walk.
+
+WALK_DEFAULT_ROWS = 1000
+WALK_MAX_ROWS = 10000
+WALK_DEADLINE_SECONDS = 120
+_walks = asyncio.Semaphore(4)
+
+
+def _row(oid, value) -> dict:
+    raw_type = value.__class__.__name__
+    data_type = TYPE_ALIASES.get(raw_type, raw_type)
+    return {"oid": str(oid).lstrip("."), "type": data_type,
+            "value": _format_value(value, data_type)}
+
+
+async def walk_rows(ip: str, oid: str, community: str, *, bulk: bool, max_rows: int,
+                    max_repetitions: int = 25, deadline: float = WALK_DEADLINE_SECONDS,
+                    port: int = SNMP_PORT):
+    """Yield row dicts, then one {"done": true, ...} summary."""
+    engine = SnmpEngine()
+    started = time.monotonic()
+    rows, truncated, error = 0, False, None
+    prefix = oid + "."
+    try:
+        transport = UdpTransportTarget((ip, port), timeout=SNMP_TIMEOUT_SECONDS,
+                                       retries=SNMP_RETRIES)
+        auth = CommunityData(community, mpModel=1)
+        if bulk:
+            gen = bulkWalkCmd(engine, auth, transport, ContextData(), 0, max_repetitions,
+                              ObjectType(ObjectIdentity(oid)), lexicographicMode=False,
+                              lookupMib=False)
+        else:
+            gen = walkCmd(engine, auth, transport, ContextData(),
+                          ObjectType(ObjectIdentity(oid)), lexicographicMode=False,
+                          lookupMib=False)
+        async for err_ind, err_status, err_index, varbinds in gen:
+            if err_ind:
+                error = f"No SNMP response from {ip}: {err_ind}" if rows == 0 else str(err_ind)
+                break
+            if err_status:
+                error = f"The agent returned '{err_status.prettyPrint()}'"
+                break
+            stop = False
+            for name, value in varbinds:
+                name_s = str(name).lstrip(".")
+                if value.__class__.__name__ in ABSENT_VALUE_TYPES or not (
+                        name_s == oid or name_s.startswith(prefix)):
+                    stop = True
+                    break
+                yield _row(name_s, value)
+                rows += 1
+                if rows >= max_rows:
+                    truncated = stop = True
+                    break
+            if stop:
+                break
+            if time.monotonic() - started > deadline:
+                error = f"Stopped after {deadline} seconds"
+                break
+    except OSError as exc:
+        error = f"Could not reach {ip} over SNMP: {exc}"
+    finally:
+        engine.transportDispatcher.closeDispatcher()
+    yield {"done": True, "rows": rows, "truncated": truncated, "error": error,
+           "seconds": round(time.monotonic() - started, 2)}
+
+
+@router.get("/walk")
+async def snmp_walk(
+    ip: str = Query(..., description="IP address of the target device"),
+    oid: str = Query("1.3.6.1.2.1.1", description="Subtree to walk"),
+    community: str = Query("public", description="SNMP v2c community string"),
+    mode: str = Query("bulk", pattern="^(bulk|next)$"),
+    max_rows: int = Query(WALK_DEFAULT_ROWS, ge=1, le=WALK_MAX_ROWS),
+    max_repetitions: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(OPERATIONS_ROLES)),
+):
+    """Walk a subtree. NDJSON: one {"oid","type","value"} per line, then a
+    final {"done": true, "rows", "truncated", "error", "seconds"}."""
+    target_ip = _validate_ip(ip)
+    target_oid = _validate_oid(oid)
+    if not community.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            detail="A community string is required for SNMP v2c.")
+    device_id = await _check_scope(db, user, target_ip)
+    if _walks.locked():
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="Too many SNMP walks are running. Try again shortly.")
+    await audit.record(db, "snmp.walk", object_type="device",
+                       object_id=str(device_id) if device_id else None, object_label=target_ip,
+                       detail={"ip_address": target_ip, "oid": target_oid, "mode": mode,
+                               "max_rows": max_rows})
+    await db.commit()
+
+    async def body():
+        async with _walks:
+            async for row in walk_rows(target_ip, target_oid, community, bulk=mode == "bulk",
+                                       max_rows=max_rows, max_repetitions=max_repetitions):
+                yield json.dumps(row) + "\n"
+
+    return StreamingResponse(body(), media_type="application/x-ndjson",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})

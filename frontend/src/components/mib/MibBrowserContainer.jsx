@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import api from '../../api'
 import TreeNode from './TreeNode'
+import WalkPanel from './WalkPanel'
 import {
   MIB_TREE, DEFAULT_EXPANDED, ancestorsOf, collectFolderOids, filterTree,
   isLeaf, withVendorBranch,
@@ -64,6 +65,8 @@ export default function MibBrowserContainer() {
   const [devices, setDevices] = useState([])
   const [devicesError, setDevicesError] = useState(false)
   const [selectedIp, setSelectedIp] = useState('')
+  const [targetQuery, setTargetQuery] = useState('')
+  const [targetError, setTargetError] = useState('')
   const [community, setCommunity] = useState('public')
 
   const [result, setResult] = useState(null)
@@ -207,6 +210,31 @@ export default function MibBrowserContainer() {
     }
   }, [selectedIp, effectiveOid, community])
 
+  /* The search bar replaces the device dropdown: Enter or the orange button
+     resolves what was typed to one device and makes it the SNMP target. */
+  const applyTarget = useCallback((text) => {
+    const q = String(text || '').trim().toLowerCase()
+    if (!q) {
+      setTargetError('Enter an IP address or hostname.')
+      return
+    }
+    const exactIp = devices.find((d) => d.ip_address.toLowerCase() === q)
+    const exactName = devices.find((d) => [d.hostname, d.display_name, deviceName(d)]
+      .some((v) => String(v || '').toLowerCase() === q))
+    const partial = devices.find((d) => [d.ip_address, d.hostname, d.display_name, deviceName(d)]
+      .some((v) => String(v || '').toLowerCase().includes(q)))
+    const device = exactIp || exactName || partial
+    if (!device) {
+      setTargetError('No device matches that IP address or hostname.')
+      return
+    }
+    setTargetError('')
+    setTargetQuery(`${deviceName(device)} — ${device.ip_address}`)
+    setSelectedIp(device.ip_address)
+    // Re-applying the current target should still refresh its value.
+    if (device.ip_address === selectedIp && effectiveOid) fetchValue()
+  }, [devices, selectedIp, effectiveOid, fetchValue])
+
   // Read automatically whenever the leaf or the target device changes.
   useEffect(() => {
     if (selectedIp && effectiveOid) fetchValue()
@@ -225,6 +253,7 @@ export default function MibBrowserContainer() {
 
   const leafSelected = selected && isLeaf(selected)
   const accessTone = ACCESS_TONE[selected?.access] || ACCESS_TONE['read-only']
+  const targetDevice = devices.find((d) => d.ip_address === selectedIp)
 
   return (
     /* 4rem: the shell's top padding (24px) plus the footer and its gap (40px). */
@@ -302,24 +331,33 @@ export default function MibBrowserContainer() {
         <div className="flex flex-col gap-4 min-h-0 overflow-auto pr-0.5">
           {/* Device selector */}
           <Card className="p-3.5 shrink-0">
-            <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-wrap items-start gap-3">
               <div className="flex flex-col gap-1 min-w-[220px] flex-1">
-                <label className="ui-eyebrow" htmlFor="mib-device">Target device</label>
-                <select
-                  id="mib-device"
-                  className="ui-select"
-                  value={selectedIp}
-                  onChange={(e) => setSelectedIp(e.target.value)}
+                <label className="ui-eyebrow" htmlFor="mib-target-search">Target device</label>
+                <SearchInput
+                  id="mib-target-search"
+                  value={targetQuery}
+                  onChange={(v) => { setTargetQuery(v); setTargetError('') }}
+                  onClear={() => { setTargetQuery(''); setTargetError('') }}
+                  onSearch={applyTarget}
+                  placeholder="Search IP or hostname, then press Enter…"
+                  ariaLabel="Target device IP or hostname"
+                  searchLabel=""
+                  searchAriaLabel="Apply target device"
+                  submitClassName="mib-target-submit"
+                  className="mib-target-search w-full"
                   disabled={devices.length === 0}
-                >
-                  {devices.length === 0 && <option value="">No devices available</option>}
-                  {devices.map((d) => (
-                    <option key={d.id} value={d.ip_address}>
-                      {(d.display_name || d.hostname) ? `${deviceName(d)} — ${d.ip_address}` : d.ip_address}
-                      {d.snmp_status === 'ok' ? '' : '  (SNMP unverified)'}
-                    </option>
-                  ))}
-                </select>
+                />
+                <div className="ui-meta mt-0.5 truncate" title={targetDevice ? `${deviceName(targetDevice)} — ${targetDevice.ip_address}` : undefined}>
+                  {targetDevice ? (
+                    <>
+                      Target: <span style={{ color: 'var(--text-primary)' }}>{deviceName(targetDevice)}</span>
+                      {' · '}<span className="font-mono">{targetDevice.ip_address}</span>
+                      {targetDevice.snmp_status !== 'ok' && ' · SNMP unverified'}
+                    </>
+                  ) : (devices.length === 0 ? 'No devices available' : 'No target selected')}
+                </div>
+                {targetError && <p className="ui-error-text">{targetError}</p>}
               </div>
               <div className="flex flex-col gap-1" style={{ width: 160 }}>
                 <label className="ui-eyebrow" htmlFor="mib-community">Community</label>
@@ -495,6 +533,10 @@ export default function MibBrowserContainer() {
                   </div>
                 </Card>
               )}
+
+              {/* Walk the selected subtree (or any OID typed in). Keyed by node so
+                  choosing another one starts from its OID. */}
+              <WalkPanel key={selected.oid} ip={selectedIp} community={community} oid={selected.oid} />
             </>
           )}
         </div>

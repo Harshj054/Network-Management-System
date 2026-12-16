@@ -16,11 +16,34 @@ from app.models.device import Device
 from app.api.routes.health import router as health_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.devices import router as devices_router
+from app.api.routes.diagnostics import router as diagnostics_router
 from app.api.routes.credentials import router as credentials_router
 from app.api.routes.discovery import router as discovery_router
 from app.api.routes.topology import router as topology_router
 from app.api.routes.topology_map import router as topology_map_router
 from app.api.routes.metrics import router as metrics_router
+from app.api.routes.metrics_summary import router as metrics_summary_router
+from app.api.routes.thresholds import router as thresholds_router
+from app.api.routes.maintenance import router as maintenance_router
+from app.api.routes.sla import router as sla_router
+from app.api.routes.links import router as links_router
+from app.api.routes.rules import router as rules_router
+from app.api.routes.baselines import router as baselines_router
+from app.api.routes.events import router as events_router
+from app.api.routes.workflow import router as workflow_router
+from app.api.routes.notifications import router as notifications_router
+from app.api.routes.custom_fields import router as custom_fields_router
+from app.api.routes.services import router as services_router
+from app.api.routes.map_builder import router as map_builder_router
+from app.api.routes.geo import router as geo_router, tiles_router as geo_tiles_router
+from app.api.routes.panel import router as panel_router
+from app.api.routes.telemetry import router as telemetry_router
+from app.api.routes.lifecycle import router as lifecycle_router
+from app.api.routes.report_schedules import router as report_schedules_router
+from app.api.routes.virt import router as virt_router, device_router as virt_device_router
+from app.api.routes.dashboards import router as dashboards_router
+from app.api.routes.pollers import router as pollers_router, collect_router
+from app.api.routes.ot import router as ot_router
 from app.api.routes.ws import router as ws_router
 from app.api.routes.ws_ssh import router as ws_ssh_router
 from app.api.routes.dashboard import router as dashboard_router
@@ -35,6 +58,7 @@ from app.api.routes.compliance import router as compliance_router
 from app.api.routes.reports import router as reports_router
 from app.api.routes.subnet_groups import router as subnet_groups_router
 from app.api.routes.users import router as users_router
+from app.api.routes.polling import router as polling_router
 
 
 async def _seed_audit_genesis(session):
@@ -189,11 +213,13 @@ app.add_middleware(
 app.include_router(health_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(devices_router, prefix="/api")
+app.include_router(diagnostics_router, prefix="/api")
 app.include_router(credentials_router, prefix="/api")
 app.include_router(discovery_router, prefix="/api")
 app.include_router(topology_router, prefix="/api")
 app.include_router(topology_map_router, prefix="/api")
 app.include_router(metrics_router, prefix="/api")
+app.include_router(metrics_summary_router, prefix="/api")
 app.include_router(ws_router, prefix="/api")
 app.include_router(ws_ssh_router, prefix="/api")
 app.include_router(poller_router, prefix="/api")
@@ -207,5 +233,30 @@ app.include_router(compliance_router, prefix="/api")
 app.include_router(reports_router, prefix="/api")
 app.include_router(subnet_groups_router, prefix="/api")
 app.include_router(users_router, prefix="/api")
+app.include_router(polling_router, prefix="/api")
+app.include_router(thresholds_router, prefix="/api")
+app.include_router(maintenance_router, prefix="/api")
+app.include_router(sla_router, prefix="/api")
+app.include_router(links_router, prefix="/api")
+app.include_router(rules_router, prefix="/api")
+app.include_router(baselines_router, prefix="/api")
+app.include_router(events_router, prefix="/api")
+app.include_router(workflow_router, prefix="/api")
+app.include_router(notifications_router, prefix="/api")
+app.include_router(custom_fields_router, prefix="/api")
+app.include_router(services_router, prefix="/api")
+app.include_router(map_builder_router, prefix="/api")
+app.include_router(geo_router, prefix="/api")
+app.include_router(geo_tiles_router, prefix="/api")
+app.include_router(panel_router, prefix="/api")
+app.include_router(telemetry_router, prefix="/api")
+app.include_router(lifecycle_router, prefix="/api")
+app.include_router(report_schedules_router, prefix="/api")
+app.include_router(virt_router, prefix="/api")
+app.include_router(virt_device_router, prefix="/api")
+app.include_router(dashboards_router, prefix="/api")
+app.include_router(pollers_router, prefix="/api")
+app.include_router(collect_router, prefix="/api")
+app.include_router(ot_router, prefix="/api")
 # Versioned prefix, so the MIB browser's endpoint is /api/v1/snmp/get
 app.include_router(snmp_router, prefix="/api/v1")

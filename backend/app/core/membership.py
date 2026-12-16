@@ -22,7 +22,9 @@ KIND_SUBNET, KIND_RANGE, KIND_IP, KIND_DEVICE = "subnet", "range", "ip", "device
 MAX_SCAN_ADDRESSES = 65536
 
 # How a discovery scan's target was entered on the Discovery page.
-SCAN_METHOD_IP, SCAN_METHOD_SUBNET, SCAN_METHOD_RANGE = "ip", "subnet", "range"
+SCAN_METHOD_IP, SCAN_METHOD_SUBNET, SCAN_METHOD_RANGE, SCAN_METHOD_CSV = (
+    "ip", "subnet", "range", "csv",
+)
 
 Interval = tuple[int, int, int]  # version, first address, last address
 
@@ -139,6 +141,9 @@ def check_scan_method(method: str | None, text: str) -> None:
         # A range whose start and end are the same address reads back as one IP.
         if len(parsed) != 1 or parsed[0].kind not in (KIND_RANGE, KIND_IP):
             raise ValueError("Enter a start and an end IP address")
+    elif method == SCAN_METHOD_CSV:
+        if any(p.kind != KIND_IP for p in parsed):
+            raise ValueError("Every CSV line must be one IP address, with no header or range")
     else:
         raise ValueError(f"Unknown scan method “{method}”")
 

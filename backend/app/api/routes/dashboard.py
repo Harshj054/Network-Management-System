@@ -22,6 +22,7 @@ is actually in good shape.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -29,7 +30,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.alarms.queries import OPEN_SQL, open_sql
 from app.api.deps import OPERATIONS_ROLES, require_role
+from app.collection.loaders import estate_slowest_interval
 from app.core.access import allowed_device_ids, group_scope_ids
 from app.core.database import AsyncSessionLocal, get_db
 from app.models.user import User
@@ -41,14 +44,41 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 # watching the same wallboard) from multiplying that cost. Keyed by window.
 _CACHE: dict[tuple, tuple[float, dict]] = {}
 _CACHE_TTL_SECONDS = 25
+# The rail polls every 30s from every page; a few seconds of sharing is plenty.
+_PULSE_CACHE: dict[int, tuple[float, dict]] = {}
+_PULSE_TTL_SECONDS = 10
 
 # Metrics the trend chart averages. Naming them lets PostgreSQL skip the
 # interface and process rows, which outnumber these roughly 200 to 1.
 _TREND_METRICS = ("cpu_utilization", "memory_utilization", "uptime")
 
 # How far back "latest value" may reach before a device is treated as not
-# reporting. Matches the device page's own staleness rule.
+# reporting. Matches the device page's own staleness rule. It is a floor:
+# with polling policies a device may legitimately be polled up to hourly,
+# so the window widens to two of the slowest configured intervals.
 _FRESH_MINUTES = 60
+# Throughput needs two counter samples inside its window.
+_THROUGHPUT_MINUTES = 15
+_WINDOW_CACHE: tuple[float, int, int] | None = None
+
+
+async def _windows() -> tuple[int, int]:
+    """(freshness minutes, throughput minutes) for the schedules in force."""
+    global _WINDOW_CACHE
+    now = time.monotonic()
+    if _WINDOW_CACHE and now - _WINDOW_CACHE[0] < 60:
+        return _WINDOW_CACHE[1], _WINDOW_CACHE[2]
+    fresh, through = _FRESH_MINUTES, _THROUGHPUT_MINUTES
+    try:
+        async with AsyncSessionLocal() as s:
+            slow_sys = await estate_slowest_interval(s, ("system", "storage"))
+            slow_if = await estate_slowest_interval(s, ("interfaces",))
+        fresh = max(_FRESH_MINUTES, math.ceil(2 * slow_sys / 60))
+        through = max(_THROUGHPUT_MINUTES, math.ceil(2.5 * slow_if / 60))
+    except Exception:
+        pass
+    _WINDOW_CACHE = (now, fresh, through)
+    return fresh, through
 
 
 def _in_scope(ids: list[int] | None, column: str, lead: str = "AND") -> str:
@@ -122,36 +152,49 @@ async def _composition(ids=None) -> dict:
     return {"vendor": vendor, "device_type": dtype, "platform": os_info}
 
 
-async def _alerts(ids=None) -> dict:
+async def _alerts(hours: int = 168, ids=None) -> dict:
     async with AsyncSessionLocal() as s:
         counts = await _one(s, f"""
                 SELECT
                   count(*)                                          AS total,
                   count(*) FILTER (WHERE lower(severity)='critical') AS critical,
+                  count(*) FILTER (WHERE lower(severity)='major')    AS major,
+                  count(*) FILTER (WHERE lower(severity)='minor')    AS minor,
                   count(*) FILTER (WHERE lower(severity)='warning')  AS warning,
-                  count(*) FILTER (WHERE lower(severity) NOT IN ('critical','warning')) AS other
-                FROM active_alerts WHERE resolved_at IS NULL {_in_scope(ids, "device_id")}
+                  count(*) FILTER (WHERE lower(severity) NOT IN ('critical','major','minor','warning')) AS other
+                FROM active_alerts WHERE {OPEN_SQL} {_in_scope(ids, "device_id")}
         """, **_ids(ids))
+        # Shown as "+N suppressed" beside the counts; never added to them.
+        suppressed = await _one(s, f"""
+                SELECT count(*) AS suppressed FROM active_alerts
+                WHERE resolved_at IS NULL AND state = 'suppressed' {_in_scope(ids, "device_id")}
+        """, **_ids(ids))
+        counts["suppressed"] = suppressed.get("suppressed") or 0
         recent = await _rows(s, f"""
                 SELECT a.id, a.message, a.severity, a.triggered_at,
                        d.id AS device_id, d.ip_address,
                        coalesce(nullif(btrim(d.display_name), ''), nullif(btrim(d.hostname), ''), d.ip_address) AS name
                 FROM active_alerts a JOIN devices d ON d.id = a.device_id
-                WHERE a.resolved_at IS NULL {_in_scope(ids, "a.device_id")}
+                WHERE {open_sql('a')} {_in_scope(ids, "a.device_id")}
                 ORDER BY
-                  CASE lower(a.severity) WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+                  CASE lower(a.severity) WHEN 'critical' THEN 0 WHEN 'major' THEN 1
+                       WHEN 'minor' THEN 2 WHEN 'warning' THEN 3 ELSE 4 END,
                   a.triggered_at DESC
                 LIMIT 8
         """, **_ids(ids))
         trend = await _rows(s, f"""
                 SELECT date_trunc('hour', triggered_at) AS bucket,
                        count(*) FILTER (WHERE lower(severity)='critical') AS critical,
+                       count(*) FILTER (WHERE lower(severity)='major')    AS major,
+                       count(*) FILTER (WHERE lower(severity)='minor')    AS minor,
                        count(*) FILTER (WHERE lower(severity)='warning')  AS warning
                 FROM active_alerts
                 WHERE triggered_at > now() - make_interval(hours => :hours)
+                  AND state <> 'suppressed' AND coalesce(suppressed_by, '') = ''
+                  AND source <> 'flood'
                   {_in_scope(ids, "device_id")}
                 GROUP BY 1 ORDER BY 1
-        """, hours=168, **_ids(ids))
+        """, hours=hours, **_ids(ids))
     return {"counts": counts, "recent": recent, "trend": trend}
 
 
@@ -187,6 +230,7 @@ async def _top_utilisation(ids=None) -> dict:
     DISTINCT ON over a bounded window gives the newest sample per device
     without a correlated subquery per row.
     """
+    fresh, _ = await _windows()
     async with AsyncSessionLocal() as s:
         cpu = await _rows(s, f"""
                 SELECT DISTINCT ON (m.device_id)
@@ -198,7 +242,7 @@ async def _top_utilisation(ids=None) -> dict:
                   AND m.timestamp > now() - make_interval(mins => :fresh)
                   {_in_scope(ids, "m.device_id")}
                 ORDER BY m.device_id, m.timestamp DESC
-        """, fresh=_FRESH_MINUTES, **_ids(ids))
+        """, fresh=fresh, **_ids(ids))
         mem = await _rows(s, f"""
                 SELECT DISTINCT ON (m.device_id)
                        m.device_id, m.metric_value AS value, m.timestamp,
@@ -209,7 +253,7 @@ async def _top_utilisation(ids=None) -> dict:
                   AND m.timestamp > now() - make_interval(mins => :fresh)
                   {_in_scope(ids, "m.device_id")}
                 ORDER BY m.device_id, m.timestamp DESC
-        """, fresh=_FRESH_MINUTES, **_ids(ids))
+        """, fresh=fresh, **_ids(ids))
         disk = await _rows(s, f"""
                 -- Fullest volume per device, not every volume: a host with
                 -- 103 mounts would otherwise fill the whole panel.
@@ -228,7 +272,7 @@ async def _top_utilisation(ids=None) -> dict:
                   ORDER BY m.device_id, m.label_hash, m.timestamp DESC
                 ) latest
                 ORDER BY device_id, value DESC
-        """, fresh=_FRESH_MINUTES, **_ids(ids))
+        """, fresh=fresh, **_ids(ids))
 
     def top(rows, n=6):
         return sorted(rows, key=lambda r: r["value"] or 0, reverse=True)[:n]
@@ -245,6 +289,7 @@ async def _throughput(ids=None) -> list[dict]:
     negative delta -- those rows are dropped rather than charted as a
     spike, which is what a naive last-minus-first would show.
     """
+    _, window = await _windows()
     async with AsyncSessionLocal() as s:
         return await _rows(s, f"""
             WITH w AS (
@@ -256,7 +301,7 @@ async def _throughput(ids=None) -> list[dict]:
                      last_value(m.timestamp)     OVER win  AS last_t
               FROM metrics m
               WHERE m.metric_name IN ('if_in_bytes','if_out_bytes')
-                AND m.timestamp > now() - interval '15 minutes'
+                AND m.timestamp > now() - make_interval(mins => :window)
                 {_in_scope(ids, "m.device_id")}
               WINDOW win AS (
                 PARTITION BY m.device_id, m.label_hash, m.metric_name
@@ -280,7 +325,7 @@ async def _throughput(ids=None) -> list[dict]:
             HAVING sum(r.bps) > 0
             ORDER BY sum(r.bps) DESC
             LIMIT 8
-        """, **_ids(ids))
+        """, window=window, **_ids(ids))
 
 
 async def _poller_health(ids=None) -> dict:
@@ -361,6 +406,10 @@ async def dashboard_pulse(
     here is an index-only count plus one bounded max(), so it stays in low
     milliseconds however long the estate runs.
     """
+    hit = _PULSE_CACHE.get(user.id)
+    if hit and time.monotonic() - hit[0] < _PULSE_TTL_SECONDS:
+        return dict(hit[1])
+
     scope = await allowed_device_ids(db, user)
     ids = None if scope is None else sorted(scope)
     async with AsyncSessionLocal() as s:
@@ -374,14 +423,14 @@ async def dashboard_pulse(
         alerts = await _one(s, f"""
             SELECT count(*) AS total,
                    count(*) FILTER (WHERE lower(severity)='critical') AS critical
-            FROM active_alerts WHERE resolved_at IS NULL {_in_scope(ids, "device_id")}
+            FROM active_alerts WHERE {OPEN_SQL} {_in_scope(ids, "device_id")}
         """, **_ids(ids))
         last = await _one(s, f"""
             SELECT max(timestamp) AS last_sample_at
             FROM metrics WHERE timestamp > now() - interval '2 hours'
               {_in_scope(ids, "device_id")}
         """, **_ids(ids))
-    return {
+    payload = {
         "monitored": counts.get("monitored") or 0,
         "monitored_up": counts.get("monitored_up") or 0,
         "estate": counts.get("estate") or 0,
@@ -389,6 +438,8 @@ async def dashboard_pulse(
         "alerts_critical": alerts.get("critical") or 0,
         "last_sample_at": last.get("last_sample_at"),
     }
+    _PULSE_CACHE[user.id] = (time.monotonic(), payload)
+    return dict(payload)
 
 
 @router.get("/summary")
@@ -399,20 +450,25 @@ async def dashboard_summary(
     user: User = Depends(require_role(OPERATIONS_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
+    # Cache is checked before scope resolution: for an unrestricted viewer a
+    # warm hit must not re-walk the group membership table on every request.
+    narrowed = user.restricted or group_id is not None
+    cache_key = (hours, None if not narrowed else (user.id, group_id, branch_id))
+    cached = _CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        payload = dict(cached[1])
+        payload["generated_at"] = datetime.now(timezone.utc).isoformat()
+        return payload
+
     if group_id is not None:
         ids = sorted(await group_scope_ids(db, user, group_id, branch_id))
     else:
         scope = await allowed_device_ids(db, user)
         ids = None if scope is None else sorted(scope)
-    # Cached per account when narrowed, so nobody is served another's view.
-    cache_key = (hours, None if ids is None else (user.id, group_id, branch_id))
-    cached = _CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
-        return cached[1]
 
     (counts, composition, alerts, trend, top,
      throughput, poller, sides, compliance) = await asyncio.gather(
-        _device_counts(ids), _composition(ids), _alerts(ids), _trend(hours, ids),
+        _device_counts(ids), _composition(ids), _alerts(hours, ids), _trend(hours, ids),
         _top_utilisation(ids), _throughput(ids), _poller_health(ids), _side_counts(ids),
         # Estate-wide by nature: its findings name devices and accounts.
         _compliance() if ids is None else _no_compliance(),
@@ -445,5 +501,9 @@ async def dashboard_summary(
         "counts": sides,
         "compliance": compliance,
     }
-    _CACHE[cache_key] = (time.monotonic(), payload)
+    now = time.monotonic()
+    for key, (stored_at, _) in list(_CACHE.items()):
+        if now - stored_at >= _CACHE_TTL_SECONDS:
+            del _CACHE[key]
+    _CACHE[cache_key] = (now, payload)
     return payload

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 /**
  * Presentational pieces for the operations dashboard.
  *
@@ -16,6 +17,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Line, ResponsiveContainer,
   Tooltip as RTooltip, XAxis, YAxis,
 } from 'recharts'
+import { SEVERITY_META } from '../ui/severity'
 
 /* Axis and grid styling, shared so every chart on the page reads as one
    family. Grid lines sit under the data deliberately — they orient, they do
@@ -58,7 +60,7 @@ const dayHourLabel = (iso) => {
    decoration for the number, not a chart in its own right: no axes, no
    tooltip, and it is skipped entirely below three points, where a two-point
    line implies a trend that has not been measured. */
-export function StatTile({
+function _StatTile({
   label, value, sub, icon: Icon, tone, spark, sparkKey = 'v', onClick,
 }) {
   const colour = tone || 'var(--text-primary)'
@@ -104,7 +106,7 @@ export function StatTile({
    Two different units on one chart, so they get two axes: percentages left,
    a device count right. Reporting coverage is a line rather than an area
    because it is a headcount, not a quantity that fills. */
-export function TrendChart({ data, hours, monitoredTotal }) {
+function _TrendChart({ data, hours, monitoredTotal }) {
   const label = hours <= 6 ? clockLabel : hours > 48 ? dayLabel : clockLabel
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -156,7 +158,7 @@ export function TrendChart({ data, hours, monitoredTotal }) {
    any length, where a vertical bar chart would rotate them. The value is
    printed on every row, so the bar is reinforcement rather than the only
    way to read the number. */
-export function BarList({ rows, max = 100, unit = '%', onPick, emptyLabel = 'No data in range' }) {
+function _BarList({ rows, max = 100, unit = '%', onPick, emptyLabel = 'No data in range' }) {
   if (!rows?.length) {
     return <p className="ui-meta mt-3">{emptyLabel}</p>
   }
@@ -197,7 +199,7 @@ const SLICE_COLOURS = [
   'var(--accent)', '#8B5CF6', '#2BE07E', '#38BDF8', '#F59E0B', '#FF5247', '#94A3B8',
 ]
 
-export function Donut({ data, size = 132, thickness = 13, centreValue, centreLabel }) {
+function _Donut({ data, size = 132, thickness = 13, centreValue, centreLabel }) {
   const total = data.reduce((sum, d) => sum + (d.value || 0), 0)
   const r = (size - thickness) / 2
   const circ = 2 * Math.PI * r
@@ -258,7 +260,7 @@ export function Donut({ data, size = 132, thickness = 13, centreValue, centreLab
    Stacked bars by severity over the last week. Counts per bucket, so bars
    rather than an area: an area implies a continuous quantity between
    samples, and an alert either fired in that hour or it did not. */
-export function AlertVolume({ data }) {
+function _AlertVolume({ data }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={data} margin={{ top: 4, right: 2, bottom: 0, left: 0 }}>
@@ -270,9 +272,19 @@ export function AlertVolume({ data }) {
           labelFormatter={(v) => new Date(v).toLocaleString()}
           cursor={{ fill: 'var(--bg-hover)' }}
         />
-        <Bar dataKey="warning" name="Warning" stackId="s" fill="var(--warning)" isAnimationActive={false} />
-        <Bar dataKey="critical" name="Critical" stackId="s" fill="var(--danger)" isAnimationActive={false} radius={[2, 2, 0, 0]} />
+        <Bar dataKey="warning" name="Warning" stackId="s" fill={SEVERITY_META.warning.bar} isAnimationActive={false} />
+        <Bar dataKey="minor" name="Minor" stackId="s" fill={SEVERITY_META.minor.bar} isAnimationActive={false} />
+        <Bar dataKey="major" name="Major" stackId="s" fill={SEVERITY_META.major.bar} isAnimationActive={false} />
+        <Bar dataKey="critical" name="Critical" stackId="s" fill={SEVERITY_META.critical.bar} isAnimationActive={false} radius={[2, 2, 0, 0]} />
       </BarChart>
     </ResponsiveContainer>
   )
 }
+
+// Charts are pure over their props; re-rendering them on an unrelated
+// parent state change rebuilds every SVG path for no reason.
+export const StatTile = memo(_StatTile)
+export const TrendChart = memo(_TrendChart)
+export const BarList = memo(_BarList)
+export const Donut = memo(_Donut)
+export const AlertVolume = memo(_AlertVolume)

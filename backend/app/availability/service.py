@@ -39,22 +39,34 @@ async def _rows(session: AsyncSession, sql: str, **p) -> list[dict]:
 
 
 async def observation_gaps(
-    session: AsyncSession, start: datetime, end: datetime
+    session: AsyncSession, start: datetime, end: datetime, chain: tuple | None = None,
 ) -> list[dict]:
     """Periods inside [start, end] when no poller was running.
 
     Built by walking the poller_runs windows in order and reporting the
     space between them. A run still being extended counts up to now; one
     that stopped being extended counts only up to its last heartbeat.
+
+    `chain` (Phase 10) is the set of pollers that may have watched a device
+    -- node ids, None for the central poller. Without it only the central
+    poller's windows count, which is what every caller meant before remote
+    pollers existed. An OT edge's chain does not include central: time its
+    stream was missing is unobserved ("unknown"), never "down".
     """
-    runs = await _rows(session, """
+    if chain is None or tuple(chain) == (None,):
+        where, params = "node_id IS NULL", {}
+    else:
+        ids = [c for c in chain if c is not None]
+        central = "node_id IS NULL OR " if None in chain else ""
+        where, params = f"({central}node_id = ANY(:nodes))", {"nodes": ids or [-1]}
+    runs = await _rows(session, f"""
         SELECT started_at,
                CASE WHEN last_seen_at > now() - make_interval(secs => :stale)
                     THEN now() ELSE last_seen_at END AS ended_at
         FROM poller_runs
-        WHERE last_seen_at >= :start AND started_at <= :end
+        WHERE last_seen_at >= :start AND started_at <= :end AND {where}
         ORDER BY started_at
-    """, start=start, end=end, stale=STALE_RUN_SECONDS)
+    """, start=start, end=end, stale=STALE_RUN_SECONDS, **params)
 
     gaps: list[dict] = []
     cursor = start
@@ -79,6 +91,24 @@ async def observed_seconds(
     total = (end - start).total_seconds()
     gaps = await observation_gaps(session, start, end)
     return max(total - sum(g["seconds"] for g in gaps), 0.0)
+
+
+async def device_chains(session: AsyncSession) -> dict[int, tuple]:
+    """Per device, the pollers whose windows count for it (Phase 10).
+
+    Empty when no remote poller or OT device exists, so a single-poller
+    estate takes exactly the path it always did.
+    """
+    has_remote = (await session.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM poller_nodes) OR EXISTS "
+        "(SELECT 1 FROM devices WHERE zone IS NOT NULL)"))).scalar()
+    if not has_remote:
+        return {}
+    from app.pollers import assign
+    placed = await assign.placements(session)
+    # A device nobody can poll (an OT device without an edge) has no
+    # observer at all: an empty chain means every second is unobserved.
+    return {d: (p.chain or (-1,)) for d, p in placed.items() if p.chain != (None,)}
 
 
 def _overlap(a0, a1, b0, b1) -> float:
@@ -145,25 +175,49 @@ async def _timelines(
     return out
 
 
-def _measure(segments, gaps, lo: datetime, hi: datetime) -> dict:
+def _spans_overlap(s, e, spans) -> float:
+    return sum(_overlap(s, e, a, b) for a, b in spans)
+
+
+def _excluded(gaps, paused) -> list[tuple[datetime, datetime]]:
+    """Observation gaps and maintenance pauses as one non-overlapping list,
+    so time that is both is subtracted once."""
+    from app.maintenance.service import merge
+    return merge([(g["from"], g["to"]) for g in gaps] + list(paused or ()))
+
+
+def _measure(segments, gaps, lo: datetime, hi: datetime, paused=None) -> dict:
     """One device's availability between `lo` and `hi`.
 
     Unobserved time inside each segment is subtracted from both the
     numerator and the denominator: we cannot claim the device was up or
-    down over a period nobody was watching.
+    down over a period nobody was watching. Maintenance (`paused`, Task
+    3.1) is subtracted the same way: the SLA clock does not run during a
+    window, and a down period wholly inside one is not an outage.
     """
     up = down = 0.0
     outages = 0
     longest = 0.0
+    maintenance = 0.0
+    excluded = _excluded(gaps, paused) if paused else None
+    gap_spans = [(g["from"], g["to"]) for g in gaps]
     for seg_start, seg_end, seg_state in segments:
         s, e = max(seg_start, lo), min(seg_end, hi)
         if e <= s:
             continue
-        unobserved = sum(_overlap(s, e, g["from"], g["to"]) for g in gaps)
+        if excluded is None:
+            unobserved = sum(_overlap(s, e, g["from"], g["to"]) for g in gaps)
+            in_maint = 0.0
+        else:
+            unobserved = _spans_overlap(s, e, excluded)
+            in_maint = max(unobserved - _spans_overlap(s, e, gap_spans), 0.0)
+        maintenance += in_maint
         seconds = max((e - s).total_seconds() - unobserved, 0.0)
         if seg_state == "up":
             up += seconds
         elif seg_state == "down":
+            if seconds <= 0 and in_maint > 0:
+                continue
             down += seconds
             outages += 1
             longest = max(longest, (e - s).total_seconds())
@@ -173,6 +227,7 @@ def _measure(segments, gaps, lo: datetime, hi: datetime) -> dict:
         "observed_seconds": measured,
         "up_seconds": up,
         "down_seconds": down,
+        "maintenance_seconds": maintenance,
         "availability_pct": round(up / measured * 100, 3) if measured > 0 else None,
         "outages": outages,
         "longest_outage_seconds": longest,
@@ -180,9 +235,15 @@ def _measure(segments, gaps, lo: datetime, hi: datetime) -> dict:
     }
 
 
+async def maintenance_pauses(session, start, end, device_ids=None) -> dict:
+    """Per device, the maintenance periods that stop its SLA clock (Task 3.1)."""
+    from app.maintenance.service import sla_pauses
+    return await sla_pauses(session, start, end, device_ids)
+
+
 async def device_availability(
     session: AsyncSession, start: datetime, end: datetime,
-    device_ids: list[int] | None = None,
+    device_ids: list[int] | None = None, exclude_maintenance: bool = True,
 ) -> dict[int, dict]:
     """Per-device availability over the window, keyed by device id.
 
@@ -191,11 +252,16 @@ async def device_availability(
     """
     timelines = await _timelines(session, start, end, device_ids)
     gaps = await observation_gaps(session, start, end)
+    pauses = await maintenance_pauses(session, start, end, device_ids) if exclude_maintenance else {}
+    chains = await device_chains(session)
 
-    out: dict[int, dict] = {
-        dev_id: _measure(segments, gaps, start, end)
-        for dev_id, segments in timelines.items()
-    }
+    gaps_by_chain: dict[tuple, list[dict]] = {(None,): gaps}
+    out: dict[int, dict] = {}
+    for dev_id, segments in timelines.items():
+        chain = chains.get(dev_id, (None,))
+        if chain not in gaps_by_chain:
+            gaps_by_chain[chain] = await observation_gaps(session, start, end, chain)
+        out[dev_id] = _measure(segments, gaps_by_chain[chain], start, end, pauses.get(dev_id))
     out["_window"] = {
         "start": start, "end": end,
         "observed_seconds": max(
@@ -269,6 +335,7 @@ async def estate_availability(
         ),
         "total_outages": sum(v["outages"] for v in measured),
         "total_down_seconds": sum(v["down_seconds"] for v in measured),
+        "total_maintenance_seconds": sum(v.get("maintenance_seconds", 0) for v in per_device.values()),
         "fully_available": sum(1 for v in measured if v["down_seconds"] == 0),
     }
 
@@ -320,7 +387,9 @@ async def reliability(
     down = sum(v["down_seconds"] for v in measured)
 
     outages = await outage_log(session, start, end, device_ids, limit=100_000)
-    failures = [o for o in outages if o["went_down"] > start]
+    pauses = await maintenance_pauses(session, start, end, device_ids)
+    failures = [o for o in outages if o["went_down"] > start
+                and not any(a <= o["went_down"] < b for a, b in pauses.get(o["device_id"], ()))]
     repaired = [o for o in failures if not o["ongoing"]]
     repair_seconds = sum(float(o["seconds"] or 0) for o in repaired)
 
@@ -374,6 +443,7 @@ async def availability_trend(
 
     timelines = await _timelines(session, start, end, device_ids)
     gaps = await observation_gaps(session, start, end)
+    pauses = await maintenance_pauses(session, start, end, device_ids)
 
     count = max(min(max_buckets, int(span // 86400) or 1), 1)
     step = span / count
@@ -383,7 +453,8 @@ async def availability_trend(
         lo = start + timedelta(seconds=step * i)
         hi = end if i == count - 1 else start + timedelta(seconds=step * (i + 1))
         measured = [
-            m for m in (_measure(sg, gaps, lo, hi) for sg in timelines.values())
+            m for m in (_measure(sg, gaps, lo, hi, pauses.get(dev))
+                        for dev, sg in timelines.items())
             if m["evidence"]
         ]
         buckets.append({

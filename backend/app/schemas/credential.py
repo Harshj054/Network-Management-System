@@ -1,4 +1,9 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+# SNMPv3 (Task 6.1). `username` is the USM user, `password` the auth key.
+_LEVEL = "^(noAuthNoPriv|authNoPriv|authPriv)$"
+_AUTH = "^(MD5|SHA|SHA224|SHA256|SHA384|SHA512)$"
+_PRIV = "^(DES|3DES|AES|AES192|AES256|AES192C|AES256C)$"
 
 
 class CredentialCreate(BaseModel):
@@ -7,6 +12,11 @@ class CredentialCreate(BaseModel):
     username: str | None = None
     password: str | None = None
     community_string: str | None = None
+    security_level: str | None = Field(None, pattern=_LEVEL)
+    auth_protocol: str | None = Field(None, pattern=_AUTH)
+    priv_protocol: str | None = Field(None, pattern=_PRIV)
+    priv_password: str | None = Field(None, max_length=200)
+    context_name: str | None = Field(None, max_length=64)
 
 
 class CredentialUpdate(BaseModel):
@@ -15,6 +25,11 @@ class CredentialUpdate(BaseModel):
     username: str | None = None
     password: str | None = None
     community_string: str | None = None
+    security_level: str | None = Field(None, pattern=_LEVEL)
+    auth_protocol: str | None = Field(None, pattern=_AUTH)
+    priv_protocol: str | None = Field(None, pattern=_PRIV)
+    priv_password: str | None = Field(None, max_length=200)
+    context_name: str | None = Field(None, max_length=64)
 
 
 class CredentialOut(BaseModel):
@@ -22,6 +37,10 @@ class CredentialOut(BaseModel):
     name: str
     type: str
     username: str | None = None
+    security_level: str | None = None
+    auth_protocol: str | None = None
+    priv_protocol: str | None = None
+    context_name: str | None = None
 
     model_config = {"from_attributes": True}
 

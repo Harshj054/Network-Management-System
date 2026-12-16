@@ -7,5 +7,6 @@
 export const STATUS_LABEL = {
   up: 'Online',
   down: 'Offline',
+  maintenance: 'In maintenance',
   unknown: 'Status unknown',
 }

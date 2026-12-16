@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { CornerDownRight, FolderPlus, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { CornerDownRight, Pencil, Plus, Trash2 } from 'lucide-react'
 import api from '../../api'
 import {
   Button, ConfirmDialog, EmptyState, IconButton, Modal, SearchInput, SelectField, StatusBadge,
@@ -54,9 +54,11 @@ function parseRange(text) {
   return [Math.min(a, b), Math.max(a, b)]
 }
 
-export default function GroupDevicesTab({ group, onChanged }) {
+export default function GroupDevicesTab({
+  group, onChanged, section = 'devices', view, onViewChange,
+  createBranchSignal = 0, onBranchIntentHandled,
+}) {
   const toast = useToast()
-  const [view, setView] = useState(ALL)
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState(() => new Set())
   const [range, setRange] = useState('')
@@ -77,10 +79,7 @@ export default function GroupDevicesTab({ group, onChanged }) {
 
   const tree = useMemo(() => flattenTree(group.branches), [group.branches])
   const branchName = useMemo(() => new Map(group.branches.map((b) => [b.id, b.name])), [group.branches])
-  const unassignedCount = useMemo(
-    () => group.devices.filter((d) => d.branch_id == null).length,
-    [group.devices],
-  )
+  const selectedBranch = group.branches.find((b) => b.id === view) || null
 
   const shown = useMemo(() => {
     let list = group.devices
@@ -155,6 +154,21 @@ export default function GroupDevicesTab({ group, onChanged }) {
     }
   }
 
+  const openNewBranch = (parentId = '') => {
+    setBranchError('')
+    setBranchForm({ name: '', parent_id: parentId })
+  }
+
+  // "Add New Branch" is triggered from the Branches tab button above. Consume
+  // the signal immediately so coming back to this tab cannot reopen the modal.
+  useEffect(() => {
+    if (createBranchSignal > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      openNewBranch()
+      onBranchIntentHandled?.()
+    }
+  }, [createBranchSignal, onBranchIntentHandled])
+
   const saveBranch = async (e) => {
     e.preventDefault()
     setBranchSaving(true)
@@ -183,7 +197,14 @@ export default function GroupDevicesTab({ group, onChanged }) {
     try {
       await api.delete(`/subnet-groups/${group.id}/branches/${deleting.id}`)
       if (view !== ALL && view !== UNASSIGNED && subtreeIds(group.branches, deleting.id).has(view)) {
-        setView(ALL)
+        if (section === 'branches') {
+          const remaining = group.branches.filter(
+            (b) => !subtreeIds(group.branches, deleting.id).has(b.id),
+          )
+          onViewChange(remaining.length ? remaining[0].id : ALL)
+        } else {
+          onViewChange(ALL)
+        }
       }
       setDeleting(null)
       await onChanged()
@@ -214,62 +235,6 @@ export default function GroupDevicesTab({ group, onChanged }) {
 
   return (
     <div className="subnet-devices">
-      <aside className="card-glass subnet-tree" aria-label="Branches">
-        <div className="flex items-center justify-between px-2.5 pt-2 pb-1.5">
-          <span className="ui-section-title" style={{ fontSize: 12.5 }}>Branches</span>
-          <IconButton
-            icon={FolderPlus}
-            label="Add branch"
-            size="sm"
-            onClick={() => { setBranchError(''); setBranchForm({ name: '', parent_id: '' }) }}
-          />
-        </div>
-
-        <TreeRow label="All devices" count={group.device_count} active={view === ALL} onClick={() => setView(ALL)} />
-        <TreeRow label="Not in a branch" count={unassignedCount} active={view === UNASSIGNED} onClick={() => setView(UNASSIGNED)} />
-
-        {tree.map((b) => (
-          <TreeRow
-            key={b.id}
-            label={b.name}
-            count={b.device_count}
-            depth={b.depth}
-            active={view === b.id}
-            onClick={() => setView(b.id)}
-            actions={(
-              <>
-                <IconButton
-                  icon={Plus}
-                  label={`Add a branch inside ${b.name}`}
-                  size="sm"
-                  onClick={() => { setBranchError(''); setBranchForm({ name: '', parent_id: String(b.id) }) }}
-                />
-                <IconButton
-                  icon={Pencil}
-                  label={`Edit ${b.name}`}
-                  size="sm"
-                  onClick={() => {
-                    setBranchError('')
-                    setBranchForm({ id: b.id, name: b.name, parent_id: b.parent_id == null ? '' : String(b.parent_id) })
-                  }}
-                />
-                <IconButton
-                  icon={Trash2}
-                  label={`Delete ${b.name}`}
-                  size="sm"
-                  danger
-                  onClick={() => setDeleting(b)}
-                />
-              </>
-            )}
-          />
-        ))}
-
-        {tree.length === 0 && (
-          <p className="ui-meta px-2.5 py-2 m-0">Add branches to divide this group, for example by office or floor.</p>
-        )}
-      </aside>
-
       <div className="min-w-0">
         <div className="subnet-toolbar">
           <SearchInput
@@ -294,6 +259,36 @@ export default function GroupDevicesTab({ group, onChanged }) {
             />
             <Button type="submit" size="sm" disabled={!range.trim()}>Select range</Button>
           </form>
+          {section === 'branches' && selectedBranch && (
+            <span className="flex items-center gap-1 ml-auto">
+              <IconButton
+                icon={Plus}
+                label={`Add a branch inside ${selectedBranch.name}`}
+                size="sm"
+                onClick={() => openNewBranch(String(selectedBranch.id))}
+              />
+              <IconButton
+                icon={Pencil}
+                label={`Edit ${selectedBranch.name}`}
+                size="sm"
+                onClick={() => {
+                  setBranchError('')
+                  setBranchForm({
+                    id: selectedBranch.id,
+                    name: selectedBranch.name,
+                    parent_id: selectedBranch.parent_id == null ? '' : String(selectedBranch.parent_id),
+                  })
+                }}
+              />
+              <IconButton
+                icon={Trash2}
+                label={`Delete ${selectedBranch.name}`}
+                size="sm"
+                danger
+                onClick={() => setDeleting(selectedBranch)}
+              />
+            </span>
+          )}
         </div>
         {rangeError && <p className="ui-help mb-2" style={{ color: 'var(--danger)' }}>{rangeError}</p>}
 
@@ -318,13 +313,15 @@ export default function GroupDevicesTab({ group, onChanged }) {
           </div>
         )}
 
-        <TableContainer maxHeight="calc(100vh - 360px)">
+        <TableContainer className="subnet-table-fill" maxHeight="calc(100vh - 250px)">
           {shown.length === 0 ? (
             <EmptyState
               title={search.trim() ? 'No devices match your search' : 'No devices here'}
               description={view === ALL
                 ? 'Inventory has no devices in this group yet. Any discovered in its addresses join automatically.'
-                : 'Select devices under All devices, then move them to this branch.'}
+                : view === UNASSIGNED
+                  ? 'Every device in this group is already in a branch.'
+                  : 'Select devices under All Devices, then move them to this branch.'}
             />
           ) : (
             <table className="ui-table">
@@ -474,21 +471,3 @@ export default function GroupDevicesTab({ group, onChanged }) {
   )
 }
 
-function TreeRow({ label, count, depth = 0, active, onClick, actions }) {
-  return (
-    <div className="subnet-tree-row" data-active={active ? 'true' : undefined}>
-      <button
-        type="button"
-        className="subnet-tree-label"
-        style={{ paddingLeft: 10 + depth * 14 }}
-        aria-current={active ? 'true' : undefined}
-        onClick={onClick}
-        title={label}
-      >
-        <span className="truncate">{label}</span>
-        <span className="ui-meta ui-num shrink-0">{count}</span>
-      </button>
-      {actions && <span className="subnet-tree-actions">{actions}</span>}
-    </div>
-  )
-}

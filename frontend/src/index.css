@@ -552,6 +552,16 @@ code, .font-mono {
 /* Field plus a Search button, when the caller passes onSearch. */
 .ui-search-group { display: flex; align-items: stretch; gap: 6px; }
 .ui-search-group .ui-search-submit { flex-shrink: 0; }
+/* MIB Browser target: icon-only, small and round, but still the same orange
+   primary action used for the rest of the app. */
+.mib-target-search .ui-search-submit {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  justify-content: center;
+}
+.mib-target-search .ui-search-submit svg { width: 13px; height: 13px; }
 
 /* Checkbox / radio */
 .ui-check {
@@ -665,6 +675,53 @@ code, .font-mono {
 }
 .ui-tab:hover { color: var(--text-primary); }
 .ui-tab[aria-selected="true"] { color: var(--accent-text); border-bottom-color: var(--accent); }
+/* Tabs that carry their own dropdown (group Devices / Branches). */
+.ui-tabs-with-menu { overflow: visible; }
+.ui-tab-wrap { position: relative; display: inline-flex; }
+.ui-tab-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 7px 9px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.ui-tab-toggle:hover,
+.ui-tab-toggle[aria-expanded='true'] { color: var(--accent-text); }
+.ui-tabs-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+}
+.ui-tabs-menu button {
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ui-tabs-menu button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ui-tabs-menu button[aria-checked="true"] {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
 
 /* ── Status badges ─────────────────────────────────────────────────────── */
 .ui-badge {
@@ -740,6 +797,21 @@ tr:hover .ui-row-action,
 .ui-row-action:focus-within,
 .ui-row-action:focus-visible { opacity: 1; }
 
+/* ── Inventory toolbar ─────────────────────────────────────────────────── */
+/* Keep the search field, status tabs, column filter and List/Grid switch on
+   one line: a smaller orange Search button leaves room without dropping any
+   control or changing what the form submits. */
+.inv-toolbar { gap: 8px; }
+.inv-toolbar .ui-search-group { max-width: 360px; }
+.inv-toolbar .ui-search-submit {
+  height: var(--ctl-h-sm);
+  padding: 0 9px;
+  font-size: 12px;
+  gap: 5px;
+}
+.inv-toolbar .ui-search-submit svg { width: 12px; height: 12px; }
+.inv-toolbar .ui-segmented-item { height: 24px; padding: 0 9px; }
+
 /* ── Inventory grid view ───────────────────────────────────────────────── */
 .inv-grid {
   display: grid;
@@ -788,6 +860,8 @@ tr:hover .ui-row-action,
   --node-down-line:    #FF6358;
   --node-unknown-fill: #4A4A47;
   --node-unknown-line: #8B8681;
+  --node-maint-fill:   #6D4FC2;
+  --node-maint-line:   #A78BFA;
   --node-glyph:        #FFFFFF;
 
   --stat-up:        #2BE07E;
@@ -807,6 +881,8 @@ tr:hover .ui-row-action,
   --node-down-line:    #A3200F;
   --node-unknown-fill: #8B8681;
   --node-unknown-line: #6B6761;
+  --node-maint-fill:   #7C5CD6;
+  --node-maint-line:   #5B3FB0;
   --node-glyph:        #FFFFFF;
 
   --stat-up:        #0A9B57;
@@ -830,6 +906,7 @@ tr:hover .ui-row-action,
 .nstat-chip-up      { background: var(--node-up-fill);      border: 1px solid var(--node-up-line); }
 .nstat-chip-down    { background: var(--node-down-fill);    border: 1px solid var(--node-down-line); }
 .nstat-chip-unknown { background: var(--node-unknown-fill); border: 1px solid var(--node-unknown-line); }
+.nstat-chip-maintenance { background: var(--node-maint-fill); border: 1px solid var(--node-maint-line); }
 
 /* ── Topology page shell ──────────────────────────────────────────────────
    A map is not a reading column, so this page opts out of the shell's page
@@ -986,57 +1063,128 @@ tr:hover .ui-row-action,
   display: block;
   overflow: visible;
 }
-.tmap-shape > * {
-  /* Opaque by default: unknown is a colour of its own, not an absence. */
+
+/* Isometric device icons (components/topology/isoIcons.jsx).
+
+   One standard set: the casing is the same steel blue for every role so a
+   map reads as one diagram, the firewall is brick, and screens, ports and
+   paper keep their real-world colours. Status is not the casing: it is the
+   base each device stands on, plus the glow around the whole icon, which
+   follows the icon's outline. Both survive zooming out to a whole network. */
+:root, [data-theme="dark"] {
+  --iso-top:    #93B9EC;
+  --iso-front:  #4B7EC4;
+  --iso-side:   #335F9E;
+  --iso-edge:   rgba(6, 16, 34, 0.6);
+  --iso-mark:   #F7FAFF;
+  --iso-metal-top:   #CDD2DA;
+  --iso-metal-front: #9BA3AF;
+  --iso-metal-side:  #7A8290;
+  --iso-brick-top:   #DE8E69;
+  --iso-brick-front: #B95B3B;
+  --iso-brick-side:  #8E422A;
+  --iso-mortar: rgba(250, 230, 215, 0.85);
+  --iso-port:   #0D1829;
+  --iso-bay:    #1C3459;
+  --iso-led:    #7FE6FF;
+  --iso-screen: #0E2341;
+  --iso-paper:  #FBFBF8;
+  --iso-dark-top:   #3A475C;
+  --iso-dark-front: #273244;
+  --iso-dark-side:  #1C2533;
+  --iso-wave:   #8CCBFF;
+  --iso-neutral-top:   #ABA7A1;
+  --iso-neutral-front: #817D77;
+  --iso-neutral-side:  #66635E;
+}
+[data-theme="light"] {
+  --iso-edge:   rgba(10, 24, 48, 0.55);
+  --iso-wave:   #2C78CF;
+  --iso-mortar: rgba(255, 240, 228, 0.9);
+}
+.tmap-shape polygon,
+.tmap-shape path,
+.tmap-shape ellipse {
+  stroke: var(--iso-edge);
+  stroke-width: 0.6;
+  stroke-linejoin: round;
+}
+.iso-top   { fill: var(--iso-top); }
+.iso-front { fill: var(--iso-front); }
+.iso-side  { fill: var(--iso-side); }
+.iso-top.iso-metal   { fill: var(--iso-metal-top); }
+.iso-front.iso-metal { fill: var(--iso-metal-front); }
+.iso-side.iso-metal  { fill: var(--iso-metal-side); }
+.iso-top.iso-brick   { fill: var(--iso-brick-top); }
+.iso-front.iso-brick { fill: var(--iso-brick-front); }
+.iso-side.iso-brick  { fill: var(--iso-brick-side); }
+.iso-top.iso-dark    { fill: var(--iso-dark-top); }
+.iso-front.iso-dark  { fill: var(--iso-dark-front); }
+.iso-side.iso-dark   { fill: var(--iso-dark-side); }
+.iso-top.iso-neutral   { fill: var(--iso-neutral-top); }
+.iso-front.iso-neutral { fill: var(--iso-neutral-front); }
+.iso-side.iso-neutral  { fill: var(--iso-neutral-side); }
+.tmap-shape .iso-mark { fill: var(--iso-mark); stroke: none; }
+.tmap-shape .iso-inset { fill: none; stroke: rgba(255, 255, 255, 0.4); stroke-width: 0.8; }
+.tmap-shape .iso-dome { fill: rgba(255, 255, 255, 0.22); stroke: none; }
+.tmap-shape .iso-mount-hole { fill: var(--iso-metal-side); stroke: none; }
+.tmap-shape .iso-port { fill: var(--iso-port); stroke: none; }
+.tmap-shape .iso-bay { fill: var(--iso-bay); stroke: none; }
+.tmap-shape .iso-led-strip { fill: var(--iso-led); stroke: none; opacity: 0.7; }
+.iso-led { fill: var(--iso-led); }
+.tmap-shape .iso-screen { fill: var(--iso-screen); }
+.tmap-shape .iso-glare { fill: rgba(255, 255, 255, 0.12); stroke: none; }
+.tmap-shape .iso-paper { fill: var(--iso-paper); }
+.tmap-shape .iso-key { fill: var(--iso-mark); stroke: none; opacity: 0.9; }
+.iso-mortar, .iso-vent { fill: none; stroke-width: 0.7; stroke-linecap: round; }
+.iso-mortar { stroke: var(--iso-mortar); }
+.iso-vent { stroke: rgba(6, 16, 34, 0.45); }
+.tmap-shape .iso-wave { fill: none; stroke: var(--iso-wave); stroke-width: 1.4; stroke-linecap: round; }
+.iso-q { font: 700 10px/1 'Fira Code', ui-monospace, monospace; fill: var(--iso-mark); }
+/* No role yet: an outline only, dashed, so it reads as "not decided". */
+.tmap-shape .iso-untagged polygon {
+  fill: transparent;
+  stroke: var(--node-unknown-line);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 2.5;
+}
+
+/* The base is the status. Opaque enough to read at any zoom. */
+.tmap-shape .iso-pad {
   fill: var(--node-unknown-fill);
   stroke: var(--node-unknown-line);
-  stroke-width: 2;
+  stroke-width: 1.4;
+  fill-opacity: 0.85;
   transition: stroke 0.14s ease, fill 0.14s ease;
 }
-/* Unclassified reads as "not decided yet" rather than as a shape of its own. */
-.tmap-shape.dashed > * {
-  stroke-dasharray: 5 4;
-}
-/* Status is the fill of the whole silhouette. It used to be a 12px dot in
-   the corner, which is sub-pixel at the zoom where a network fits on screen;
-   a filled shape survives any zoom, and the drop-shadow follows the path, so
-   the halo traces a router's circle and a firewall's hexagon rather than a
-   bounding box.
-
-   Two stacked shadows — a tight one for the edge, a wide faint one for the
-   falloff — because a single large blur reads as fog instead of as light.
-   `unknown` is filled but unlit: nothing is being reported about it, so there
-   is nothing for it to emit, and that absence is itself the signal. */
-.tmap-node[data-status="up"] .tmap-shape > * {
+.tmap-node[data-status="up"] .tmap-shape .iso-pad {
   fill: var(--node-up-fill);
   stroke: var(--node-up-line);
 }
 .tmap-node[data-status="up"] .tmap-shape {
-  filter: drop-shadow(0 0 3px var(--stat-up-soft)) drop-shadow(0 0 12px var(--stat-up-faint));
+  filter: drop-shadow(0 0 2px var(--stat-up-soft)) drop-shadow(0 0 9px var(--stat-up-faint));
 }
-.tmap-node[data-status="down"] .tmap-shape > * {
+.tmap-node[data-status="down"] .tmap-shape .iso-pad {
   fill: var(--node-down-fill);
   stroke: var(--node-down-line);
 }
+.tmap-node[data-status="maintenance"] .tmap-shape .iso-pad {
+  fill: var(--node-maint-fill);
+  stroke: var(--node-maint-line);
+}
 .tmap-node[data-status="down"] .tmap-shape {
-  filter: drop-shadow(0 0 3px var(--stat-down-soft)) drop-shadow(0 0 14px var(--stat-down-faint));
+  filter: drop-shadow(0 0 2px var(--stat-down-soft)) drop-shadow(0 0 11px var(--stat-down-faint));
 }
 
-.tmap-node:hover .tmap-shape > * { stroke: var(--text-primary); }
-/* Selection rings the node; it never recolours the fill, because the fill is
-   the one channel that says whether the device answers. */
-.tmap-node.sel .tmap-shape > * {
+.tmap-node:hover .tmap-shape .iso-pad { stroke: var(--text-primary); }
+/* Selection rings the base; it never recolours it, because the base is the
+   one channel that says whether the device answers. */
+.tmap-node.sel .tmap-shape .iso-pad {
   stroke: var(--accent);
-  stroke-width: 3.5;
+  stroke-width: 2.6;
 }
 .tmap-node.sel[data-status] .tmap-shape {
-  filter: drop-shadow(0 0 4px var(--accent-glow)) drop-shadow(0 0 12px var(--accent-glow));
-}
-.tmap-shape-icon {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  color: var(--node-glyph);
-  pointer-events: none;
+  filter: drop-shadow(0 0 3px var(--accent-glow)) drop-shadow(0 0 10px var(--accent-glow));
 }
 .tmap-node-label {
   display: flex;
@@ -1233,6 +1381,21 @@ tr:hover .ui-row-action,
   from { opacity: 0; transform: translateY(8px) scale(0.99); }
   to   { opacity: 1; transform: none; }
 }
+/* Drawer: the same dialog, docked to the right edge at full height. Used for
+   secondary tools a page opens beside its main content. */
+.ui-overlay-drawer { justify-content: flex-end; align-items: stretch; padding: 0; overflow: hidden; }
+.ui-drawer {
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+  animation: drawer-in 220ms var(--ease) both;
+}
+.ui-drawer .ui-modal-body { flex: 1; }
+@keyframes drawer-in {
+  from { transform: translateX(32px); opacity: 0; }
+  to   { transform: none; opacity: 1; }
+}
 .ui-modal-header {
   display: flex;
   align-items: flex-start;
@@ -1391,45 +1554,70 @@ tr:hover .ui-row-action,
 /* ── Subnet groups ─────────────────────────────────────────────────────── */
 .subnet-layout {
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
+  grid-template-columns: minmax(480px, 520px) minmax(0, 1fr);
   gap: var(--sp-4);
   align-items: start;
 }
-.subnet-list { display: flex; flex-direction: column; gap: 2px; }
+.subnet-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
 .subnet-list-item {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  width: 100%;
-  padding: 9px 11px;
+  gap: 8px;
+  min-height: 168px;
+  padding: 18px;
   text-align: left;
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-surface);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.subnet-list-item:hover { background: var(--bg-hover); }
+.subnet-list-item:hover { border-color: var(--accent); background: var(--bg-hover); }
 .subnet-list-item[aria-current='true'] {
-  background: var(--sidebar-active);
-  box-shadow: inset 3px 0 0 var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-dim);
 }
 .subnet-list-name {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.subnet-list-cidr { font-size: 12px; color: var(--text-secondary); }
+.subnet-list-cidr { font-size: 11.5px; color: var(--text-secondary); }
+.subnet-card-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: auto;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.subnet-card-counts strong { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.subnet-new-card {
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--accent-text);
+  text-align: center;
+}
+.subnet-new-card .subnet-list-name { color: var(--accent-text); }
 .subnet-main { min-width: 0; }
+/* Group detail tables use the vertical space the old inner header wasted. */
+.subnet-table-fill .ui-table-scroll {
+  height: calc(100vh - 250px);
+  max-height: none;
+}
 /* Lines the button up with the input rather than the field's label above it. */
 .subnet-field-btn { margin-top: 23px; }
 .subnet-devices {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: var(--sp-3);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
 .subnet-tree { padding-bottom: 8px; max-height: calc(100vh - 270px); overflow-y: auto; }
@@ -1932,3 +2120,234 @@ button.dash-tile:focus-visible {
 .ui-bw-breakdown .ui-table th { position: sticky; top: 0; z-index: 1; }
 .ui-bw-breakdown tr.is-active td { background: var(--accent-dim); }
 .ui-bw-breakdown tbody tr:hover td { background: var(--bg-hover); }
+
+/* ── Device web UI panel ───────────────────────────────────────────────── */
+.webui-panel { height: calc(100vh - 250px); min-height: 420px; }
+/* Browser full screen (:fullscreen) or the overlay fallback: the whole window. */
+.webui-panel.is-fullscreen { height: 100%; min-height: 0; border-radius: 0; border: 0; background: var(--bg-surface); }
+.webui-panel:fullscreen { width: 100%; height: 100%; }
+.webui-panel.is-overlay { position: fixed; inset: 0; z-index: 1000; height: auto; }
+
+.webui-bar {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 46px; padding: 7px 10px 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+.webui-back { flex-shrink: 0; margin-left: -6px; }
+.webui-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; max-width: 220px; }
+.webui-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto; }
+
+/* Address bar: one bordered field holding the mode, the address and the port. */
+.webui-addr {
+  display: flex; align-items: center; flex: 1 1 360px; min-width: 0; max-width: 620px;
+  height: 32px; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--input-bg); overflow: hidden;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.webui-addr:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+.webui-addr.has-error, .webui-addr.has-error:focus-within { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-dim); }
+.webui-addr select, .webui-addr input, .webui-addr button {
+  height: 100%; border: 0; background: transparent; color: var(--text-primary);
+  font-size: 12px; outline: none;
+}
+.webui-addr select { appearance: none; cursor: pointer; }
+.webui-addr-mode {
+  flex-shrink: 0; padding: 0 26px 0 11px; font-weight: 600;
+  border-right: 1px solid var(--border) !important; background-color: var(--bg-elevated) !important;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+                    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%) !important;
+  background-position: calc(100% - 14px) calc(50% + 1px), calc(100% - 9px) calc(50% + 1px) !important;
+  background-size: 5px 5px, 5px 5px !important; background-repeat: no-repeat !important;
+}
+.webui-addr-mode:hover, .webui-addr-scheme:hover { color: var(--accent-text); }
+.webui-addr-url, .webui-addr-host, .webui-addr-scheme, .webui-addr-port {
+  font-family: 'Fira Code', ui-monospace, monospace;
+}
+.webui-addr-url { padding: 0 11px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.webui-addr-scheme { flex-shrink: 0; padding: 0 0 0 11px; field-sizing: content; color: var(--accent-text) !important; text-decoration: underline dotted; text-underline-offset: 3px; }
+.webui-addr-host { color: var(--text-secondary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.webui-addr-port { width: 7ch; flex-shrink: 0; padding: 0 4px 0 2px; }
+.webui-addr-port::placeholder { color: var(--text-muted); }
+.webui-addr-go {
+  flex-shrink: 0; margin-left: auto; padding: 0 14px; font-weight: 600; cursor: pointer;
+  border-left: 1px solid var(--border) !important; color: var(--accent-text) !important;
+}
+.webui-addr-go:hover:not(:disabled) { background: var(--accent-dim) !important; }
+.webui-addr-go:disabled { color: var(--text-muted) !important; cursor: not-allowed; }
+
+.webui-note { padding: 6px 14px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.webui-state {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 24px; text-align: center; background: var(--bg-surface);
+}
+.webui-state-title { margin: 0; font-weight: 600; color: var(--text-primary); }
+
+/* Narrow screens: name and buttons on top, the address bar on its own row. */
+@media (max-width: 720px) {
+  .webui-bar { flex-wrap: wrap; row-gap: 8px; padding-left: 12px; }
+  .webui-title { flex: 1 1 0; max-width: none; }
+  .webui-addr { order: 3; flex-basis: 100%; max-width: none; }
+}
+/* Phones: the device's address is already in the page title, so the bar
+   keeps only what can be changed. */
+@media (max-width: 480px) {
+  .webui-addr-host { display: none; }
+  .webui-addr select { min-width: 0; text-overflow: ellipsis; }
+  .webui-addr-mode { width: 92px; padding: 0 18px 0 8px; background-position: calc(100% - 12px) calc(50% + 1px), calc(100% - 7px) calc(50% + 1px) !important; }
+  .webui-addr-scheme { width: 48px; padding: 0 4px 0 8px; field-sizing: fixed; }
+  .webui-addr-port { flex: 1 1 auto; width: 0; min-width: 6ch; border-left: 1px solid var(--border) !important; padding-left: 8px; }
+  .webui-addr-go { padding: 0 8px; }
+}
+
+/* ── Ping / trace route window ─────────────────────────────────────────── */
+/* A terminal in both themes: the output is a tool's own text, so it keeps
+   the look people know from a console. */
+.diag-output {
+  margin: 0; height: min(52vh, 440px); overflow: auto;
+  padding: 14px 16px; border-radius: var(--r-md);
+  background: #0d0f12; color: #d6dde6; border: 1px solid #23272e;
+  font-family: 'Fira Code', ui-monospace, monospace; font-size: 12.5px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word;
+}
+.diag-output:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.diag-cursor {
+  display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px;
+  background: #d6dde6; animation: diag-blink 1s steps(1) infinite;
+}
+@keyframes diag-blink { 50% { opacity: 0; } }
+.diag-status { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-secondary); min-width: 0; }
+.diag-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); }
+.diag-dot.is-success { background: var(--success); }
+.diag-dot.is-warning { background: var(--warning); }
+.diag-dot.is-danger { background: var(--danger); }
+.diag-dot.is-running { background: var(--accent); animation: pulse-soft 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .diag-cursor, .diag-dot.is-running { animation: none; }
+}
+
+/* ── Network map: device hover card ────────────────────────────────────── */
+.nhc {
+  position: fixed; z-index: 1200; pointer-events: none;
+  background: var(--bg-surface); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--r-lg);
+  box-shadow: var(--elev-3);
+  overflow: hidden; font-size: 12px;
+  transition: opacity 120ms ease;
+  animation: nhc-in 140ms ease-out;
+}
+@keyframes nhc-in { from { transform: translateY(3px) scale(0.985); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .nhc { animation: none; transition: none; } }
+
+/* Status shows as a hairline across the top, the same colour as the node's base. */
+.nhc::before { content: ''; display: block; height: 3px; background: var(--nhc-tone); }
+.nhc[data-status="up"] { --nhc-tone: var(--success); }
+.nhc[data-status="down"] { --nhc-tone: var(--danger); }
+.nhc[data-status="unknown"] { --nhc-tone: var(--text-muted); }
+.nhc[data-status="maintenance"] { --nhc-tone: var(--plum); }
+
+.nhc-head { display: flex; align-items: center; gap: 10px; padding: 11px 14px 10px; }
+.nhc-icon { width: 42px; height: 42px; flex-shrink: 0; display: grid; place-items: center;
+  border-radius: 10px; background: var(--bg-elevated); border: 1px solid var(--border); }
+.nhc-icon svg { width: 40px; height: 40px; }
+.nhc-id { min-width: 0; flex: 1; }
+.nhc-name { font-size: 13.5px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nhc-name.is-ip { font-family: 'Fira Code', ui-monospace, monospace; font-size: 13px; }
+.nhc-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; }
+.nhc-ip { font-family: 'Fira Code', ui-monospace, monospace; font-size: 11.5px; color: var(--text-primary); }
+.nhc-dot { color: var(--text-muted); }
+.nhc-status {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; align-self: flex-start;
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--nhc-tone); background: color-mix(in srgb, var(--nhc-tone) 14%, transparent);
+}
+.nhc-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--nhc-tone); }
+
+.nhc-grid {
+  display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0;
+  padding: 10px 14px 11px; border-top: 1px solid var(--border);
+}
+.nhc-grid dt { color: var(--text-muted); white-space: nowrap; }
+.nhc-grid dd { margin: 0; min-width: 0; text-align: right; color: var(--text-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.nhc-live { padding: 10px 14px 11px; border-top: 1px solid var(--border); background: var(--bg-elevated); }
+.nhc-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.nhc-meter-head { display: flex; justify-content: space-between; color: var(--text-muted); margin-bottom: 5px; }
+.nhc-num { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.nhc-meter-track { height: 5px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.nhc-meter-fill { height: 100%; border-radius: inherit; background: var(--text-muted); transition: width 300ms ease; }
+.nhc-meter-fill.is-ok { background: var(--success); }
+.nhc-meter-fill.is-warning { background: var(--warning); }
+.nhc-meter-fill.is-danger { background: var(--danger); }
+.nhc-live-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--text-secondary); }
+.nhc-live-foot:only-child { margin-top: 0; }
+.nhc-live-loading { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.nhc-shimmer { height: 26px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--border) 0%, var(--bg-surface) 50%, var(--border) 100%);
+  background-size: 200% 100%; animation: nhc-shimmer 1.1s linear infinite; }
+@keyframes nhc-shimmer { to { background-position: -200% 0; } }
+
+.nhc-alerts {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 7px;
+  padding: 8px 14px; border-top: 1px solid var(--border); font-weight: 600;
+  color: var(--warning); background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+.nhc-alerts.is-critical { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.nhc-alerts.is-info { color: var(--text-secondary); background: var(--bg-elevated); }
+.nhc-alert-msg { grid-column: 2; font-weight: 400; color: var(--text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.nhc-foot { display: flex; align-items: center; gap: 6px; padding: 7px 14px;
+  border-top: 1px solid var(--border); color: var(--text-muted); font-size: 11px; }
+
+/* ── Network map: multi-select action bar ──────────────────────────────── */
+.tsel-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px 6px 14px; border-radius: 12px;
+  background: var(--bg-surface); border: 1px solid var(--border); box-shadow: var(--elev-3);
+  font-size: 12.5px; color: var(--text-primary);
+}
+.tsel-count { white-space: nowrap; color: var(--text-secondary); }
+.tsel-count strong { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.tsel-sep { width: 1px; height: 20px; background: var(--border); }
+.tsel-bar .ui-select.tsel-role { width: auto; height: var(--ctl-h-sm); font-size: 12px; min-width: 132px; }
+.tsel-close {
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  border: 0; background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.tsel-close:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.tsel-bar.is-picking { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim), var(--elev-3); color: var(--accent-text); }
+.tsel-bar.is-picking .tsel-text { color: var(--text-primary); }
+.tsel-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.tsel-check input { accent-color: var(--accent); }
+
+/* While choosing the device to connect to, every node is a target. */
+.tmap-flow.is-picking .react-flow__node { cursor: crosshair; }
+.tmap-flow.is-picking .react-flow__node:not(.selected):hover .tmap-shape { filter: drop-shadow(0 0 6px var(--accent-glow)) drop-shadow(0 0 14px var(--accent-glow)); }
+
+@media (max-width: 720px) {
+  .tsel-bar { max-width: calc(100vw - 48px); }
+}
+
+/* Menu extras: a right-aligned count, and the current choice. */
+.ui-menu-hint { margin-left: auto; padding-left: 16px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ui-menu-item.is-active { color: var(--accent-text); }
+.ui-menu-item.is-active .ui-menu-hint { color: var(--accent-text); }
+
+/* Inventory: critical-infrastructure marker beside the IP. */
+.inv-critical { display: inline-flex; vertical-align: -2px; margin-left: 6px; color: var(--danger); }
+
+/* Geo view offline basemap */
+:root, [data-theme="dark"] {
+  --geo-water: #0f1a24;
+  --geo-land: #26313b;
+  --geo-border: #3d4a56;
+  --geo-grid: rgba(148, 163, 184, 0.14);
+}
+[data-theme="light"] {
+  --geo-water: #dbe7f0;
+  --geo-land: #f4f1ea;
+  --geo-border: #b9b3a6;
+  --geo-grid: rgba(71, 85, 105, 0.12);
+}

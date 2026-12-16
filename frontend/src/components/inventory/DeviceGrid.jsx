@@ -18,7 +18,10 @@ export default function DeviceGrid({
   onToggleSelect,
   onScan,
   onOpen,
+  onOpenWebUi,
   onDelete,
+  onRename,
+  menuExtras,
 }) {
   return (
     <div className="inv-grid">
@@ -33,7 +36,10 @@ export default function DeviceGrid({
           onToggleSelect={onToggleSelect}
           onScan={onScan}
           onOpen={onOpen}
+          onOpenWebUi={onOpenWebUi}
           onDelete={onDelete}
+          onRename={onRename}
+          menuExtras={menuExtras}
         />
       ))}
     </div>

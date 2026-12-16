@@ -1,4 +1,4 @@
-import { ExternalLink, Trash2, Unlink } from 'lucide-react'
+import { Activity, ExternalLink, Radio, Route, Trash2, Unlink } from 'lucide-react'
 import { Button, StatusBadge, Tag, Value } from '../ui'
 import { DEVICE_TYPES, deviceTypeInfo } from './deviceTypes'
 
@@ -10,7 +10,7 @@ import { DEVICE_TYPES, deviceTypeInfo } from './deviceTypes'
  * would mean editing the discovered code path.
  */
 export default function DesignedPanel({
-  node, edge, canEdit, onSetRole, onRemoveNode, onRemoveEdge, onOpenDevice, roleSaving,
+  node, edge, canEdit, onSetRole, onRemoveNode, onRemoveEdge, onOpenDevice, onDiagnose, roleSaving,
 }) {
   if (edge) {
     return (
@@ -68,7 +68,20 @@ export default function DesignedPanel({
         </>
       )}
 
+      {/* Run from the NMS server; the output opens in a window. */}
       <div className="flex items-center gap-1.5 mt-3">
+        <Button size="sm" variant="secondary" icon={Activity} onClick={() => onDiagnose(d, 'ping')}>
+          Ping device
+        </Button>
+        <Button size="sm" variant="secondary" icon={Route} onClick={() => onDiagnose(d, 'traceroute')}>
+          Trace route
+        </Button>
+        <Button size="sm" variant="secondary" icon={Radio} onClick={() => onDiagnose(d, 'monitor')}>
+          Monitor
+        </Button>
+      </div>
+
+      <div className="flex items-center gap-1.5 mt-1.5">
         <Button size="sm" variant="secondary" icon={ExternalLink} onClick={() => onOpenDevice(d.id)}>
           Open
         </Button>

@@ -33,6 +33,8 @@ const stack = []
  * previously had: Escape to dismiss, focus moved into the dialog on open and
  * restored on close, Tab kept inside the dialog, background scroll locked,
  * and a labelled `role="dialog"`.
+ *
+ * `placement="right"` docks it to the right edge at full height (a drawer).
  */
 export default function Modal({
   open,
@@ -45,6 +47,7 @@ export default function Modal({
   closeOnOverlay = true,
   icon: Icon,
   iconTone,
+  placement = 'center',
 }) {
   const panelRef = useRef(null)
   const restoreRef = useRef(null)
@@ -122,7 +125,7 @@ export default function Modal({
 
   return createPortal(
     <div
-      className="ui-overlay"
+      className={placement === 'right' ? 'ui-overlay ui-overlay-drawer' : 'ui-overlay'}
       /* No per-depth z-index: portals append to <body> in mount order, so
          a dialog opened from another already paints above it. */
       onMouseDown={(e) => {
@@ -131,7 +134,7 @@ export default function Modal({
     >
       <div
         ref={panelRef}
-        className="ui-modal"
+        className={placement === 'right' ? 'ui-modal ui-drawer' : 'ui-modal'}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

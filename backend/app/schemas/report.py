@@ -26,7 +26,7 @@ class EstateFilters(BaseModel):
 
 class ReportCreate(BaseModel):
     kind: str = Field(
-        "combined", pattern="^(activity|compliance|combined|estate|device)$"
+        "combined", pattern="^(activity|compliance|combined|estate|device|daily_summary)$"
     )
     fmt: str = Field("pdf", pattern="^(pdf|csv|xlsx|xml)$")
     title: str | None = None

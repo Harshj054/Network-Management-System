@@ -1,32 +1,52 @@
 import { deviceName } from '../utils/device'
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom'
+import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+import useBaselineBands, { useMemoBands } from '../components/baselines/useBaselineBands'
 import api from '../api'
 import { useRealtime } from '../context/RealtimeContext'
 import { useAuth } from '../context/AuthContext'
 import { hiddenFromUser } from '../utils/access'
 import PageLoader from '../components/PageLoader'
+import PolledByBadge from '../components/pollers/PolledByBadge'
 import {
-  PageHeader, Button, IconButton, Card, CardHeader, StatusBadge, Tag,
+  PageHeader, Button, IconButton, Card, CardHeader, StatusBadge, Tag, Callout,
   Tabs, SegmentedControl, TableContainer, TableFooter, EmptyState,
-  TableSkeleton, SearchInput,
+  TableSkeleton, SearchInput, SeverityBadge, severityMeta,
 } from '../components/ui'
 import { fmtBytes, fmtDate, fmtPercent, fmtRelative, fmtUptime, orNA } from '../utils/format'
 import { deviceTypeLabel } from '../components/topology/deviceTypes'
 import {
   ArrowLeft, Cpu, MemoryStick, Clock, FileText, X,
   CheckCircle2, AlertCircle, TerminalSquare, HardDrive, Network, Activity,
-  Maximize2, Minimize2, LineChart, Loader2, History, Globe,
+  Maximize2, Minimize2, LineChart, Loader2, History, Globe, Timer, Gauge, Wrench, Target, Radio,
+  LayoutPanelTop, Radar, Waypoints, Layers, Boxes,
 } from 'lucide-react'
+import CustomFieldsSection from '../components/device/CustomFieldsSection'
 import ObjectHistory from '../components/audit/ObjectHistory'
 import BandwidthPanel from '../components/device/BandwidthPanel'
 import WebUiPanel from '../components/device/WebUiPanel'
+import PollingPanel from '../components/polling/PollingPanel'
+import DeviceThresholds, { AlarmBell } from '../components/thresholds/DeviceThresholds'
+import { useMaintenance } from '../context/MaintenanceContext'
+import WindowEditor from '../components/maintenance/WindowEditor'
+import MaintenanceBadge from '../components/maintenance/MaintenanceBadge'
+import { componentsText } from '../components/maintenance/maintenance'
+import { fmtIst } from '../components/polling/polling'
+import { TIME_RANGES, TIER_LABEL, findRange, fmtBucket, fmtTick, rangeParams } from '../utils/timeRange'
 
 /* Behind a tab the operator may never open, and large: the terminal ships
    xterm and its addons. Loading it on demand keeps the device page's own
    chunk to the charts it always renders. */
 const SshTerminal = lazy(() => import('../components/SshTerminal'))
+const ReachabilityMonitor = lazy(() => import('../components/topology/ReachabilityMonitor'))
+const DeviceSla = lazy(() => import('../components/sla/DeviceSla'))
+const DevicePanel = lazy(() => import('../components/device/DevicePanel'))
+const DeviceServices = lazy(() => import('../components/device/DeviceServices'))
+const DeviceWanQos = lazy(() => import('../components/device/DeviceWanQos'))
+const DeviceQosPolicies = lazy(() => import('../components/device/DeviceQosPolicies'))
+const DeviceHardware = lazy(() => import('../components/device/DeviceHardware'))
+const DeviceVirtual = lazy(() => import('../components/device/DeviceVirtual'))
 
 /* Small inline placeholder — these mount inside an already-rendered panel, so
    a full-page loader would be wrong here. */
@@ -40,17 +60,13 @@ function PanelFallback({ label }) {
   )
 }
 
-const TIME_RANGES = [
-  { key: '1h', label: '1H', hours: 1 },
-  { key: '6h', label: '6H', hours: 6 },
-  { key: '24h', label: '24H', hours: 24 },
-  { key: '7d', label: '7D', hours: 168 },
-]
 
 const PROC_STATUS = { 1: 'running', 2: 'pending', 3: 'inactive', 4: 'error' }
 
-function ChartTooltip({ active, payload, label }) {
+function ChartTooltip({ active, payload, tier }) {
   if (!active || !payload?.length) return null
+  const row = payload[0].payload
+  const lines = payload.filter((e) => !/_(band|sigma|rhi|rlo)$/.test(String(e.dataKey)) && e.value != null)
   return (
     <div
       className="rounded-lg p-2.5 text-[11.5px]"
@@ -61,12 +77,20 @@ function ChartTooltip({ active, payload, label }) {
         color: 'var(--text-primary)',
       }}
     >
-      <p className="ui-eyebrow mb-1">{label}</p>
-      {payload.map((entry, i) => (
-        <p key={i} className="ui-num" style={{ color: entry.color }}>
-          {entry.name}: {Number(entry.value).toFixed(1)}%
-        </p>
-      ))}
+      <p className="ui-eyebrow mb-1">{fmtBucket(row.t, tier)}</p>
+      {lines.map((entry, i) => {
+        const band = row[`${entry.dataKey}_band`]
+        return (
+          <p key={i} className="ui-num" style={{ color: entry.color }}>
+            {entry.name}: {Number(entry.value).toFixed(1)}%
+            {band && tier !== 'raw' && (
+              <span style={{ color: 'var(--text-muted)' }}>
+                {' '}(min {Number(band[0]).toFixed(1)} · max {Number(band[1]).toFixed(1)})
+              </span>
+            )}
+          </p>
+        )
+      })}
     </div>
   )
 }
@@ -88,24 +112,63 @@ function UsageBar({ pct, isRam }) {
   )
 }
 
+/* Old tab keys -> the tab that now holds them. */
+const DEVICE_TAB_OF = {
+  panel: 'panelhw', hardware: 'panelhw',
+  processes: 'procsvc', services: 'procsvc',
+  wanqos: 'wanqos', qos: 'wanqos',
+  ssh: 'remote', webui: 'remote',
+  polling: 'monitoring', thresholds: 'monitoring', sla: 'monitoring',
+}
+const DEVICE_TABS = ['metrics', 'panelhw', 'interfaces', 'storage', 'procsvc', 'software', 'wanqos', 'virtual', 'remote', 'monitoring']
+
 export default function DeviceDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { deviceStatuses, latestMetrics } = useRealtime()
   const { token, user } = useAuth()
+  const { info: maintInfo } = useMaintenance()
+  const [maintEditorOpen, setMaintEditorOpen] = useState(false)
+  const [monitorOpen, setMonitorOpen] = useState(false)
   const seesAlerts = !hiddenFromUser(user, '/alerts')
 
   const [device, setDevice] = useState(null)
   const [chartData, setChartData] = useState([])
+  const [chartTier, setChartTier] = useState('raw')
   const [range, setRange] = useState('1h')
   /* Resolved once here so the chart fetch and the bandwidth panel share one
      definition of the selected window instead of each mapping the key. */
-  const rangeHours = TIME_RANGES.find((r) => r.key === range)?.hours ?? 1
+  const rangeObj = findRange(range)
+  /* Sigma baseline bands (Task 4.2) on the CPU and memory charts. */
+  const bands = useBaselineBands(id, ['cpu_utilization', 'memory_utilization'], rangeObj.hours || 24)
+  const bandedData = useMemoBands(chartData, bands)
+  // The interface the Interfaces tab's "Traffic" link asked to chart.
+  const [bwIface, setBwIface] = useState('')
   const [loading, setLoading] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
+  // ?view=full: opened from the inventory's "Open web UI", straight into full page.
+  const webUiFullPage = searchParams.get('tab') === 'webui' && searchParams.get('view') === 'full'
   // The inventory's IP link opens this page directly on the Web UI tab.
-  const [tab, setTab] = useState(searchParams.get('tab') === 'webui' ? 'webui' : 'metrics')
+  // Deep links: ?tab=webui, and the Phase 8 tabs other pages point at.
+  /* Nine tabs (formerly fifteen): related sections share a tab and stack
+     under headings. Every old ?tab= key still opens the tab that now holds
+     it, scrolled to its section. */
+  const [tab, setTabState] = useState(() => {
+    const t = searchParams.get('tab')
+    return DEVICE_TAB_OF[t] || (DEVICE_TABS.includes(t) ? t : 'metrics')
+  })
+  // Remote access: one of SSH console / Web UI open at a time; the closed one is
+  // not mounted, so opening the tab never starts a Web UI session unasked.
+  const [remotePane, setRemotePane] = useState(() => (searchParams.get('tab') === 'webui' ? 'webui' : 'ssh'))
+  const [sectionWanted, setSectionWanted] = useState(() => searchParams.get('tab'))
+  /* Go to an old section key ('thresholds', 'services', 'webui'...) or a tab. */
+  const setTab = useCallback((k) => {
+    setTabState(DEVICE_TAB_OF[k] || k)
+    if (k === 'ssh' || k === 'webui') setRemotePane(k)
+    setSectionWanted(DEVICE_TAB_OF[k] ? k : null)
+  }, [])
   const [deepData, setDeepData] = useState(null)
   const [deepLoading, setDeepLoading] = useState(false)
   const [deviceAlerts, setDeviceAlerts] = useState([])
@@ -114,6 +177,16 @@ export default function DeviceDetail() {
   const [swSearch, setSwSearch] = useState('')
   const [terminalMaximised, setTerminalMaximised] = useState(false)
   const sshPanelRef = useRef(null)
+  /* Phase 8.3: whether this device is a hypervisor host or a VM. */
+  const [virtual, setVirtual] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    api.get(`/devices/${id}/virtual`)
+      .then((r) => { if (live) setVirtual(r.data) })
+      .catch(() => { if (live) setVirtual(null) })
+    return () => { live = false }
+  }, [id])
 
   useEffect(() => {
     api.get(`/devices/${id}`)
@@ -123,32 +196,30 @@ export default function DeviceDetail() {
   }, [id, navigate])
 
   useEffect(() => {
-    const hours = TIME_RANGES.find((r) => r.key === range)?.hours ?? 1
-    const end = new Date().toISOString()
-    const start = new Date(Date.now() - hours * 3600000).toISOString()
-    /* Ask for just the series the charts plot. Requesting everything spent
-       the row limit on per-interface and per-process rows that get discarded
-       below, so a 7-day request returned the first few minutes of the
-       window and every range rendered the same stale handful of points. */
-    api.get('/metrics/historical', {
-      params: {
-        device_id: id,
-        metric_names: 'cpu_utilization,memory_utilization',
-        no_labels: true,
-        start_time: start,
-        end_time: end,
-      },
+    /* Summaries for Day/Week/Month/Year (5-minute, hourly, daily buckets,
+       each with its min and max), one-minute buckets of raw samples for
+       1H/6H. Device-level series only: label_hash '' is the unlabelled one. */
+    const r = findRange(range)
+    let cancelled = false
+    api.get('/metrics/series', {
+      params: { device_id: id, metrics: 'cpu_utilization,memory_utilization', ...rangeParams(r) },
     })
-      .then((r) => {
-        const grouped = {}
-        for (const m of r.data) {
-          const ts = new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          if (!grouped[ts]) grouped[ts] = { time: ts }
-          grouped[ts][m.metric_name] = m.metric_value
+      .then((res) => {
+        if (cancelled) return
+        const byTime = {}
+        for (const s of res.data.series) {
+          if (s.label_hash !== '') continue
+          for (const p of s.points) {
+            const row = byTime[p.t] || (byTime[p.t] = { t: p.t, time: fmtTick(p.t, r.key) })
+            row[s.metric] = p.avg
+            row[`${s.metric}_band`] = [p.min, p.max]
+          }
         }
-        setChartData(Object.values(grouped))
+        setChartTier(res.data.tier)
+        setChartData(Object.values(byTime).sort((a, b) => (a.t < b.t ? -1 : 1)))
       })
-      .catch(() => setChartData([]))
+      .catch(() => { if (!cancelled) setChartData([]) })
+    return () => { cancelled = true }
   }, [id, range])
 
   const loadDeep = useCallback(() => {
@@ -164,14 +235,16 @@ export default function DeviceDetail() {
      "—" for CPU, memory and uptime until the next poll published -- over two
      minutes at the current cycle time, and forever if the socket dropped.
      Crossing into or out of a deep tab refreshes it. */
-  const deepTab = ['interfaces', 'storage', 'processes'].includes(tab)
+  const deepTab = ['interfaces', 'storage', 'procsvc'].includes(tab)
   useEffect(() => { loadDeep() }, [loadDeep, deepTab])
 
   /* Alerts already firing on this device. The page had no way to show that
      anything was wrong with the box it was describing. */
   useEffect(() => {
     if (!seesAlerts) return
-    api.get('/alerts/active')
+    // Children too: a device whose alarms are folded under a down parent
+    // still has them, and this page is about the device.
+    api.get('/alerts/active', { params: { device_id: id, include_children: true } })
       .then((r) => setDeviceAlerts(r.data.filter((a) => a.device_id === Number(id))))
       .catch(() => setDeviceAlerts([]))
   }, [id, seesAlerts])
@@ -185,6 +258,12 @@ export default function DeviceDetail() {
         .finally(() => setSwLoading(false))
     }
   }, [tab, id])
+
+  useEffect(() => {
+    if (!sectionWanted || !DEVICE_TAB_OF[sectionWanted]) return undefined
+    const t = setTimeout(() => document.getElementById(`dev-sec-${sectionWanted}`)?.scrollIntoView({ block: 'start' }), 350)
+    return () => clearTimeout(t)
+  }, [sectionWanted, tab])
 
   // The terminal sizes itself from its container and refits on window resize,
   // so toggling the maximised panel just needs to nudge that same event.
@@ -209,19 +288,41 @@ export default function DeviceDetail() {
      until the next cycle, the snapshot ages between cycles. */
   const live = { ...(deepData?.aggregate || {}), ...(latestMetrics[device.id] || {}) }
   const polledAt = latestMetrics[device.id]?._timestamp || deepData?.polled_at || null
+  /* The worst open threshold alarm on one interface or mount, for the bells. */
+  const alarmFor = (kind, name) => {
+    let worst = null
+    for (const a of deviceAlerts) {
+      if (a.labels?.[kind] == null || String(a.labels[kind]) !== String(name)) continue
+      if (!worst || severityMeta(a.severity).rank > severityMeta(worst.severity).rank) worst = a
+    }
+    return worst ? { severity: worst.severity, state: worst.state } : null
+  }
   const filteredSw = software.filter((s) =>
     s.software_name.toLowerCase().includes(swSearch.toLowerCase())
   )
 
   const tabs = [
     { key: 'metrics', label: 'Performance', icon: LineChart },
+    { key: 'panelhw', label: 'Panel & hardware', icon: LayoutPanelTop },
     { key: 'interfaces', label: 'Interfaces', icon: Network },
     { key: 'storage', label: 'Storage', icon: HardDrive },
-    { key: 'processes', label: 'Processes', icon: Activity },
+    { key: 'procsvc', label: 'Processes & services', icon: Activity },
     { key: 'software', label: 'Software', icon: FileText },
-    { key: 'ssh', label: 'SSH console', icon: TerminalSquare },
-    { key: 'webui', label: 'Web UI', icon: Globe },
+    { key: 'wanqos', label: 'WAN QoS', icon: Waypoints },
+    ...(virtual?.role ? [{ key: 'virtual', label: virtual.role === 'host' ? 'Virtual machines' : 'Virtual host', icon: Boxes }] : []),
+    { key: 'remote', label: 'Remote access', icon: TerminalSquare },
+    { key: 'monitoring', label: 'Monitoring', icon: Gauge },
   ]
+  // Polling settings are for the people who run the estate; the API refuses
+  // an auditor anyway, so that section is not offered.
+  const canPollSettings = ['admin', 'operator'].includes(user?.role)
+  /* Whether an old section is on screen: its own key, or the merged tab holding it. */
+  const shows = (k) => DEVICE_TAB_OF[k] === tab
+  const head = (k, label, Icon) => (
+    <h2 id={`dev-sec-${k}`} className="ui-section-title mt-6 mb-3 inline-flex items-center gap-2 first:mt-0" style={{ fontSize: 14 }}>
+      <Icon size={14} aria-hidden="true" /> {label}
+    </h2>
+  )
 
   /* " " is truthy, and an agent with sysLocation unset commonly answers
      with exactly that, so emptiness has to be tested after trimming. */
@@ -307,6 +408,8 @@ export default function DeviceDetail() {
           actions={
             <>
               <StatusBadge status={liveStatus || 'unknown'} size="lg" />
+              <MaintenanceBadge deviceId={device.id} />
+              <PolledByBadge deviceId={device.id} zone={device.zone} />
               <Tag tone={device.snmp_status === 'on' ? 'success' : 'neutral'}>
                 SNMP {device.snmp_status === 'on' ? 'on' : 'off'}
               </Tag>
@@ -321,6 +424,14 @@ export default function DeviceDetail() {
               >
                 History
               </Button>
+              <Button size="sm" variant="ghost" icon={Radio} onClick={() => setMonitorOpen(true)}>
+                Monitor reachability
+              </Button>
+              {['admin', 'operator'].includes(user?.role) && (
+                <Button size="sm" variant="ghost" icon={Wrench} onClick={() => setMaintEditorOpen(true)}>
+                  Schedule maintenance
+                </Button>
+              )}
             </>
           }
         />
@@ -332,6 +443,28 @@ export default function DeviceDetail() {
           objectId={device.id}
           label={deviceName(device)}
         />
+
+        {maintInfo(device.id)?.map((o) => {
+          const paused = [o.suppress_polling && 'polling', o.suppress_alarms && 'alarms', o.pause_sla && 'SLA']
+            .filter(Boolean).join('/')
+          return (
+            <Callout key={`${o.window_id}-${o.ends_at}`} tone="info" icon={Wrench} className="mb-4">
+              In maintenance until {fmtIst(o.ends_at, false)} — {o.name}
+              {paused ? `; ${paused} paused` : ''}
+              {o.components?.length ? ` (${componentsText(o.components)})` : ''}
+            </Callout>
+          )
+        })}
+
+        {monitorOpen && (
+          <Suspense fallback={null}>
+            <ReachabilityMonitor device={device} onClose={() => setMonitorOpen(false)} />
+          </Suspense>
+        )}
+
+        {maintEditorOpen && (
+          <WindowEditor deviceIds={[String(device.id)]} user={user} onClose={() => setMaintEditorOpen(false)} />
+        )}
 
         <Tabs ariaLabel="Device sections" value={tab} onChange={setTab} items={tabs} className="mb-5" />
 
@@ -398,13 +531,11 @@ export default function DeviceDetail() {
                     <li key={a.id} className="flex items-start gap-2.5">
                       <AlertCircle
                         size={13} className="shrink-0 mt-0.5"
-                        style={{ color: a.severity === 'critical' ? 'var(--danger)' : 'var(--warning)' }}
+                        style={{ color: severityMeta(a.severity).bar }}
                         aria-hidden="true"
                       />
-                      <StatusBadge
-                        tone={a.severity === 'critical' ? 'danger' : 'warning'}
-                        label={a.severity} dot={false}
-                      />
+                      <SeverityBadge severity={a.severity} />
+                      {a.count > 1 && <span className="ui-meta ui-num">×{a.count}</span>}
                       <span className="flex-1 text-[12.5px]" style={{ color: 'var(--text-primary)' }}>
                         {a.message}
                       </span>
@@ -452,6 +583,11 @@ export default function DeviceDetail() {
                     </dl>
                   </div>
                 )}
+                <CustomFieldsSection
+                  device={device}
+                  canEdit={['admin', 'operator'].includes(user?.role)}
+                  onSaved={setDevice}
+                />
               </Card>
 
               <Card className="p-5">
@@ -559,7 +695,7 @@ export default function DeviceDetail() {
             {/* Throughput first: on a firewall or switch it is the
                 reason anyone opened this tab, and CPU/memory are context
                 for it rather than the other way round. */}
-            <BandwidthPanel key={id} deviceId={id} hours={rangeHours} />
+            <BandwidthPanel key={`${id}|${bwIface}`} deviceId={id} range={rangeObj} initialIface={bwIface} />
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {[
@@ -567,7 +703,15 @@ export default function DeviceDetail() {
                 { key: 'memory_utilization', title: 'Memory utilisation', color: 'var(--plum)' },
               ].map((chart) => (
                 <Card key={chart.key} className="p-5">
-                  <CardHeader title={chart.title} />
+                  <CardHeader
+                    title={chart.title}
+                    action={chartData.length > 0 && (chartTier !== 'raw' || bands[chart.key]) ? (
+                      <span className="ui-meta">
+                        {chartTier !== 'raw' ? `${TIER_LABEL[chartTier]} averages · band shows min–max` : ''}
+                        {bands[chart.key] ? `${chartTier !== 'raw' ? ' · ' : ''}baseline ±${bands[chart.key].sigma_set}σ (${bands[chart.key].profile})` : ''}
+                      </span>
+                    ) : null}
+                  />
                   {chartData.length === 0 ? (
                     <EmptyState
                       icon={LineChart}
@@ -578,7 +722,7 @@ export default function DeviceDetail() {
                   ) : (
                     <div className="mt-4">
                       <ResponsiveContainer width="100%" height={200}>
-                        <AreaChart data={chartData} margin={{ top: 4, right: 6, left: -18, bottom: 0 }}>
+                        <ComposedChart data={bandedData} margin={{ top: 4, right: 6, left: -18, bottom: 0 }}>
                           <defs>
                             <linearGradient id={`fill-${chart.key}`} x1="0" y1="0" x2="0" y2="1">
                               <stop offset="0%" stopColor={chart.color} stopOpacity={0.22} />
@@ -594,13 +738,35 @@ export default function DeviceDetail() {
                             tickLine={false} axisLine={false} width={38}
                             tick={{ fontSize: 10, fill: 'var(--text-muted)' }} domain={[0, 100]}
                           />
-                          <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'var(--border)' }} />
+                          <Tooltip content={<ChartTooltip tier={chartTier} />} cursor={{ stroke: 'var(--border)' }} />
+                          {chartTier !== 'raw' && (
+                            <Area
+                              type="monotone" dataKey={`${chart.key}_band`} name={`${chart.title} range`}
+                              stroke="none" fill={chart.color} fillOpacity={0.12}
+                              isAnimationActive={false} activeDot={false}
+                            />
+                          )}
                           <Area
                             type="monotone" dataKey={chart.key} name={chart.title}
                             stroke={chart.color} strokeWidth={1.8}
                             fill={`url(#fill-${chart.key})`}
                           />
-                        </AreaChart>
+                          {bands[chart.key] && (
+                            <>
+                              <Area type="stepAfter" dataKey={`${chart.key}_sigma`} name="Baseline band (set)"
+                                    stroke="none" fill="var(--warning)" fillOpacity={0.10}
+                                    isAnimationActive={false} activeDot={false} />
+                              <Line type="stepAfter" dataKey={`${chart.key}_mean`} name="Baseline mean"
+                                    stroke="var(--warning)" strokeWidth={1} dot={false} isAnimationActive={false} />
+                              <Line type="stepAfter" dataKey={`${chart.key}_rhi`} name="Reset (upper)"
+                                    stroke="var(--warning)" strokeWidth={1} strokeDasharray="4 3" dot={false}
+                                    isAnimationActive={false} connectNulls />
+                              <Line type="stepAfter" dataKey={`${chart.key}_rlo`} name="Reset (lower)"
+                                    stroke="var(--warning)" strokeWidth={1} strokeDasharray="4 3" dot={false}
+                                    isAnimationActive={false} connectNulls />
+                            </>
+                          )}
+                        </ComposedChart>
                       </ResponsiveContainer>
                     </div>
                   )}
@@ -626,11 +792,13 @@ export default function DeviceDetail() {
                 <thead>
                   <tr>
                     <th style={{ width: 60 }} scope="col">State</th>
+                    <th style={{ width: 36 }} scope="col"><span className="sr-only">Alarm</span></th>
                     <th scope="col">Interface</th>
                     <th style={{ textAlign: 'right' }} scope="col">Bytes in</th>
                     <th style={{ textAlign: 'right' }} scope="col">Bytes out</th>
                     <th style={{ textAlign: 'right' }} scope="col">Errors in</th>
                     <th style={{ textAlign: 'right' }} scope="col">Errors out</th>
+                    <th scope="col"><span className="sr-only">Traffic</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -642,6 +810,12 @@ export default function DeviceDetail() {
                           label={iface.if_oper_status === 1 ? 'Up' : 'Down'}
                         />
                       </td>
+                      <td>
+                        <button type="button" onClick={() => setTab('thresholds')} aria-label="Thresholds for this interface"
+                                style={{ background: 'none', border: 0, cursor: 'pointer', padding: 0 }}>
+                          <AlarmBell alarm={alarmFor('interface', iface.name)} />
+                        </button>
+                      </td>
                       <td className="ui-cell-primary ui-cell-mono">{iface.name}</td>
                       <td className="ui-cell-mono ui-num" style={{ textAlign: 'right' }}>{fmtBytes(iface.if_in_bytes || 0)}</td>
                       <td className="ui-cell-mono ui-num" style={{ textAlign: 'right' }}>{fmtBytes(iface.if_out_bytes || 0)}</td>
@@ -650,6 +824,14 @@ export default function DeviceDetail() {
                       </td>
                       <td className="ui-cell-mono ui-num" style={{ textAlign: 'right', color: iface.if_err_out ? 'var(--danger)' : undefined }}>
                         {iface.if_err_out || 0}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <Button
+                          size="sm" variant="ghost" icon={Activity}
+                          onClick={() => { setBwIface(iface.name); setRange('week'); setTab('metrics') }}
+                        >
+                          Traffic
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -690,6 +872,10 @@ export default function DeviceDetail() {
                           {s.mount}
                         </span>
                         <Tag tone={isRam ? 'accent' : 'neutral'}>{s.type}</Tag>
+                        <button type="button" onClick={() => setTab('thresholds')} aria-label="Thresholds for this mount"
+                                style={{ background: 'none', border: 0, cursor: 'pointer', padding: 0 }}>
+                          <AlarmBell alarm={alarmFor('mount', s.mount)} />
+                        </button>
                       </div>
                       <span className="ui-meta ui-num shrink-0">
                         {fmtBytes(s.storage_used_bytes || 0)} / {fmtBytes(s.storage_total_bytes || 0)}
@@ -706,7 +892,8 @@ export default function DeviceDetail() {
         )}
 
         {/* ── Processes ───────────────────────────────────────────────── */}
-        {tab === 'processes' && (
+        {shows('processes') && head('processes', 'Processes', Activity)}
+        {shows('processes') && (
           <TableContainer maxHeight="calc(100vh - 300px)">
             {deepLoading ? (
               <TableSkeleton rows={10} columns={5} dense />
@@ -801,7 +988,15 @@ export default function DeviceDetail() {
         )}
 
         {/* ── SSH console ─────────────────────────────────────────────── */}
-        {tab === 'ssh' && (
+        {tab === 'remote' && (
+          <div className="flex gap-2 mb-3" role="group" aria-label="Remote access">
+            <Button variant={remotePane === 'ssh' ? 'primary' : 'secondary'} icon={TerminalSquare}
+                    aria-expanded={remotePane === 'ssh'} onClick={() => setRemotePane('ssh')}>SSH console</Button>
+            <Button variant={remotePane === 'webui' ? 'primary' : 'secondary'} icon={Globe}
+                    aria-expanded={remotePane === 'webui'} onClick={() => setRemotePane('webui')}>Web UI</Button>
+          </div>
+        )}
+        {tab === 'remote' && remotePane === 'ssh' && (
           <div
             ref={sshPanelRef}
             className="card-table overflow-hidden flex flex-col"
@@ -846,12 +1041,88 @@ export default function DeviceDetail() {
         )}
 
         {/* ── Web UI ──────────────────────────────────────────────────── */}
-        {tab === 'webui' && (
+        {tab === 'remote' && remotePane === 'webui' && (
           <WebUiPanel
+            key={device.id}
+            deviceId={device.id}
             ipAddress={device.ip_address}
             name={deviceName(device)}
             status={liveStatus}
+            startFullPage={webUiFullPage}
+            onBack={webUiFullPage
+              // Back to wherever the inventory was (its filters, scroll); a
+              // pasted link has no history, so it goes to the inventory.
+              ? () => (location.key !== 'default' ? navigate(-1) : navigate('/inventory'))
+              : undefined}
+            onFullPageExit={() => {
+              if (!webUiFullPage) return
+              // Leaving full page stays on this device; a reload must not re-enter it.
+              const next = new URLSearchParams(searchParams)
+              next.delete('view')
+              setSearchParams(next, { replace: true })
+            }}
           />
+        )}
+
+        {/* ── Polling ─────────────────────────────────────────────────── */}
+        {shows('polling') && canPollSettings && head('polling', 'Polling', Timer)}
+        {shows('polling') && canPollSettings && (
+          <PollingPanel key={device.id} scopeType="device" scopeId={device.id} label={deviceName(device)} />
+        )}
+
+        {/* ── Thresholds ──────────────────────────────────────────────── */}
+        {shows('thresholds') && head('thresholds', 'Thresholds', Gauge)}
+        {shows('thresholds') && (
+          <DeviceThresholds key={device.id} device={device} user={user} onDeviceChanged={setDevice} />
+        )}
+
+        {/* ── SLA ─────────────────────────────────────────────────────── */}
+        {shows('panel') && head('panel', 'Panel', LayoutPanelTop)}
+        {shows('panel') && (
+          <Suspense fallback={<PanelFallback label="Loading the device panel…" />}>
+            <DevicePanel deviceId={device.id} />
+          </Suspense>
+        )}
+
+        {shows('services') && head('services', 'Services', Radar)}
+        {shows('services') && (
+          <Suspense fallback={<PanelFallback label="Loading services…" />}>
+            <DeviceServices deviceId={device.id} canScan={['admin', 'operator'].includes(user?.role)} />
+          </Suspense>
+        )}
+
+        {shows('wanqos') && head('wanqos', 'Probes', Waypoints)}
+        {shows('wanqos') && (
+          <Suspense fallback={<PanelFallback label="Loading WAN QoS probes…" />}>
+            <DeviceWanQos key={device.id} deviceId={device.id} />
+          </Suspense>
+        )}
+
+        {shows('qos') && head('qos', 'QoS policies', Layers)}
+        {shows('qos') && (
+          <Suspense fallback={<PanelFallback label="Loading QoS policies…" />}>
+            <DeviceQosPolicies key={device.id} deviceId={device.id} />
+          </Suspense>
+        )}
+
+        {shows('hardware') && head('hardware', 'Hardware', Cpu)}
+        {shows('hardware') && (
+          <Suspense fallback={<PanelFallback label="Loading the hardware inventory…" />}>
+            <DeviceHardware key={device.id} deviceId={device.id} />
+          </Suspense>
+        )}
+
+        {tab === 'virtual' && virtual?.role && (
+          <Suspense fallback={<PanelFallback label="Loading the virtual estate…" />}>
+            <DeviceVirtual data={virtual} />
+          </Suspense>
+        )}
+
+        {shows('sla') && head('sla', 'SLA', Target)}
+        {shows('sla') && (
+          <Suspense fallback={<PanelFallback label="Loading service levels…" />}>
+            <DeviceSla key={device.id} deviceId={device.id} />
+          </Suspense>
         )}
       </div>
     </>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { ExternalLink, Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react'
 import api from '../../api'
 import {
   Button, Callout, Checkbox, ConfirmDialog, EmptyState, IconButton, Modal, SegmentedControl,
@@ -184,6 +185,13 @@ export default function GroupAccessTab({ group, onChanged }) {
       <form className="card-glass p-4 space-y-3" onSubmit={submit} noValidate>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h3 className="ui-section-title" style={{ fontSize: 14 }}>Give an account access</h3>
+          <Link
+            to={`/accounts?group=${group.id}`}
+            className="ui-meta inline-flex items-center gap-1"
+            style={{ color: 'var(--accent-text)' }}
+          >
+            View in Accounts <ExternalLink size={12} aria-hidden="true" />
+          </Link>
           <SegmentedControl
             ariaLabel="Account type"
             value={mode}
@@ -253,7 +261,7 @@ export default function GroupAccessTab({ group, onChanged }) {
         </div>
       </form>
 
-      <TableContainer>
+      <TableContainer className="subnet-table-fill">
         {group.users.length === 0 ? (
           <EmptyState
             icon={Users}

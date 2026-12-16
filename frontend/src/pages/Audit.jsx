@@ -1,15 +1,15 @@
 import { useState } from 'react'
-import { ShieldCheck, Server, ClipboardCheck, FileText } from 'lucide-react'
+import { Navigate, useSearchParams } from 'react-router-dom'
+import { ShieldCheck, Server, ClipboardCheck } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { PageHeader, Tabs } from '../components/ui'
 import DevicesTab from '../components/audit/DevicesTab'
 import ComplianceTab from '../components/audit/ComplianceTab'
-import ReportsTab from '../components/audit/ReportsTab'
 
 /**
  * Audit and compliance.
  *
- * Three tabs by design rather than three pages: a reviewer moves between
+ * Two tabs (Reports moved to the Reports page). Originally three tabs by design rather than three pages: a reviewer moves between
  * "what is on this device", "does the estate match policy" and "give me the
  * document" constantly, and the report is drawn from the other two.
  * Splitting them across routes would make the common motion a navigation.
@@ -28,25 +28,27 @@ import ReportsTab from '../components/audit/ReportsTab'
 const TABS = [
   { key: 'devices', label: 'Devices', icon: Server },
   { key: 'compliance', label: 'Compliance', icon: ClipboardCheck },
-  { key: 'reports', label: 'Reports', icon: FileText },
 ]
 
 
 export default function Audit() {
   const { user } = useAuth()
-  const [tab, setTab] = useState('devices')
+  const [params] = useSearchParams()
+  // Reports moved to the Reports page; old ?tab=reports links follow it.
+  const [tab, setTab] = useState(() => (params.get('tab') === 'compliance' ? 'compliance' : 'devices'))
   const role = user?.role
   // Compliance and reports cover the whole estate, so an account limited to its
   // groups gets the device records only, limited to its own devices.
   const limited = Boolean(user?.restricted)
 
+  if (params.get('tab') === 'reports') return <Navigate to="/reports?tab=reports" replace />
   return (
     <div className="anim-fade-up flex flex-col flex-1 min-h-0">
       <PageHeader
         title={limited ? 'Audit Panel' : 'Audit & compliance'}
         subtitle={limited
           ? 'What is on record for the devices you can access'
-          : 'Every device on record, whether the estate matches policy, and the documents to prove it'}
+          : 'Every device on record and whether the estate matches policy. Reports are on the Reports page.'}
         leading={
           <span
             className="flex items-center justify-center shrink-0"
@@ -68,7 +70,6 @@ export default function Audit() {
 
       {tab === 'compliance' && <ComplianceTab role={role} />}
 
-      {tab === 'reports' && <ReportsTab role={role} />}
     </div>
   )
 }

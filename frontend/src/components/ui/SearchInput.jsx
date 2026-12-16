@@ -12,6 +12,8 @@ export default function SearchInput({
   onClear,
   onSearch,
   searchLabel = 'Search',
+  searchAriaLabel,
+  submitClassName = '',
   placeholder = 'Search…',
   className = '',
   style,
@@ -55,7 +57,11 @@ export default function SearchInput({
       onSubmit={(e) => { e.preventDefault(); onSearch(value) }}
     >
       {field}
-      <button type="submit" className="ui-btn ui-btn-primary ui-search-submit">
+      <button
+        type="submit"
+        className={`ui-btn ui-btn-primary ui-search-submit ${submitClassName}`.trim()}
+        aria-label={searchAriaLabel || searchLabel}
+      >
         <Search size={14} aria-hidden="true" />
         {searchLabel}
       </button>

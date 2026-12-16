@@ -38,16 +38,22 @@ ALL_SECTIONS = (
 # document reads as "nothing found" rather than "not part of this report".
 ESTATE_SECTIONS = (
     "estate_summary", "estate_device_uptime", "estate_availability",
-    "estate_outages", "estate_roster", "estate_devices", "attestation",
+    "estate_outages", "estate_link_sla", "estate_roster", "estate_devices", "attestation",
 )
 DEVICE_SECTIONS = (
     "device_identity", "device_monitoring", "device_software",
     "device_topology", "device_history", "attestation",
 )
 
+from app.reports import extra as _extra  # noqa: E402  (Phases 8-9)
+
+ESTATE_SECTIONS = ESTATE_SECTIONS[:-1] + _extra.ESTATE_EXTRA + ESTATE_SECTIONS[-1:]
+DEVICE_SECTIONS = DEVICE_SECTIONS[:-1] + _extra.DEVICE_EXTRA + DEVICE_SECTIONS[-1:]
+
 SECTIONS_FOR_KIND = {
     "estate": ESTATE_SECTIONS,
     "device": DEVICE_SECTIONS,
+    "daily_summary": _extra.DAILY_SECTIONS,
 }
 
 SECTION_TITLES = {
@@ -55,6 +61,7 @@ SECTION_TITLES = {
     "estate_device_uptime": "Uptime by device",
     "estate_availability": "Availability and uptime",
     "estate_outages": "Outage log",
+    "estate_link_sla": "Link SLA: combined and per ISP",
     "estate_roster": "Device roster",
     "estate_devices": "Per-device detail",
     "device_identity": "Identity and reachability",
@@ -70,6 +77,7 @@ SECTION_TITLES = {
     "privileged": "Privileged actions",
     "attestation": "Audit trail attestation",
     "devices": "Appendix: device roster",
+    **_extra.TITLES,
 }
 
 # Actions whose every occurrence is listed in full rather than counted.
@@ -124,13 +132,20 @@ async def gather(
     # same attestation path below.
     if kind == "estate":
         await _gather_estate(db, data, params)
+        if "estate_lifecycle" in data.sections:
+            ids = data.content.get("_estate_device_ids")
+            await _extra.gather_estate_lifecycle(db, data, ids)
     elif kind == "device":
         await _gather_device(db, data, params)
+        if "device_hardware" in data.sections:
+            await _extra.gather_device_hardware(db, data, int(params.get("device_id")))
+    elif kind == "daily_summary":
+        await _extra.gather_daily(db, data, params, _gather_uptime_panel)
     else:
-        # The uptime page leads every report that covers more than one
-        # device, not only the estate kind. Someone who asks for the
-        # compliance pack and opens it to page two should find the same
-        # headline as someone who asked for the inventory.
+        # The uptime page leads every trail report, not only the estate
+        # kind. Someone who asks for the compliance pack and opens it to
+        # page two should find the same headline as someone who asked for
+        # the inventory.
         await _gather_uptime_panel(db, data, params)
 
     want_compliance = kind in ("compliance", "combined")
@@ -425,6 +440,8 @@ async def _gather_estate(db: AsyncSession, data: ReportData, params: dict) -> No
     head = await build_roster(db, f)
     f.limit = min(max(head.total, 1), MAX_ESTATE_ROWS)
     page = await build_roster(db, f)
+    # The lifecycle section (Task 8.4) covers the same filtered devices.
+    data.content["_estate_device_ids"] = {d.id for d in page.devices}
 
     rows = [
         {
@@ -512,7 +529,7 @@ async def _availability_window(db, data: ReportData, params: dict):
 async def _gather_uptime_panel(
     db, data: ReportData, params: dict,
     start=None, end=None, days=None, recording_since=None,
-    per_device=None, trend=None, device_ids=None,
+    per_device=None, trend=None, device_ids=None, single_device=False,
 ) -> None:
     """The headline uptime figure, on its own page at the front.
 
@@ -529,9 +546,9 @@ async def _gather_uptime_panel(
     inventing evidence, and counting it as downtime would report an
     estate-wide outage every time this service is upgraded.
 
-    Gathered for every report kind except the single-device one, because
-    this is the figure the document is opened for and it should not depend
-    on which scope the person happened to pick.
+    Gathered for every report kind, because this is the figure the document
+    is opened for and it should not depend on which scope the person
+    happened to pick.
 
     `device_ids` is the set the report actually covers. Without it a
     filtered export -- twelve servers, say -- printed the whole estate's
@@ -583,22 +600,25 @@ async def _gather_uptime_panel(
             "uptime_pct": round(u / t * 100, 3) if t > 0 else None,
         }
 
+    # A one-device report is the breakdown already: splitting the same
+    # seconds into an SNMP row and a type row would only repeat the headline.
     composition = []
-    monitored = _rollup(lambda m: m.get("snmp_status") == "on")
-    if monitored:
-        composition.append(dict(monitored, label="Monitored over SNMP", kind="snmp"))
-    for t in sorted({(m.get("device_type") or "") for m in meta.values()}):
-        group = _rollup(lambda m, t=t: (m.get("device_type") or "") == t)
-        if group:
-            composition.append(dict(
-                group, kind="type",
-                label=(t or "Not categorised").replace("_", " ").capitalize(),
-            ))
-    composition.sort(key=lambda g: (g["kind"] != "snmp", -g["devices"]))
+    if not single_device:
+        monitored = _rollup(lambda m: m.get("snmp_status") == "on")
+        if monitored:
+            composition.append(dict(monitored, label="Monitored over SNMP", kind="snmp"))
+        for t in sorted({(m.get("device_type") or "") for m in meta.values()}):
+            group = _rollup(lambda m, t=t: (m.get("device_type") or "") == t)
+            if group:
+                composition.append(dict(
+                    group, kind="type",
+                    label=(t or "Not categorised").replace("_", " ").capitalize(),
+                ))
+        composition.sort(key=lambda g: (g["kind"] != "snmp", -g["devices"]))
 
     data.content["uptime_panel"] = {
         "composition": composition,
-        "composition_note": (
+        "composition_note": None if single_device else (
             "The same measurement, split by what the device is. A "
             "workstation switched off overnight is recorded as "
             "unreachable for those hours, so an estate counted address by "
@@ -850,6 +870,14 @@ async def _gather_estate_availability(db, data, params: dict, devices) -> None:
         for o in outages
     ]
 
+    if "estate_link_sla" in data.sections:
+        try:
+            data.content["estate_link_sla"] = await _gather_link_sla(
+                db, start, end, set(device_ids))
+        except Exception:
+            log.exception("link SLA section failed")
+            data.content["estate_link_sla"] = {"groups": [], "error": True}
+
     # ── Per-device detail ────────────────────────────────────────────────
     # Ordered by what a reader needs to act on, not by IP.
     def priority(d) -> tuple:
@@ -904,11 +932,75 @@ async def _gather_estate_availability(db, data, params: dict, devices) -> None:
     }
 
 
+async def _gather_link_sla(db, start, end, device_ids: set[int]) -> dict:
+    """Primary/secondary link groups (Task 3.3): the combined downtime the
+    site had no link at all (internal), and each circuit's own downtime
+    against its ISP's SLA. Only groups whose every member is in the report."""
+    from app.models.sla import LinkGroup
+    from app.sla.links import group_figures
+
+    groups = (await db.execute(select(LinkGroup).order_by(LinkGroup.name))).scalars().all()
+    names = {d.id: d for d in (await db.execute(select(Device))).scalars().all()}
+    out = []
+    for g in groups:
+        members = list(g.members)
+        if not members or not {m.device_id for m in members} <= device_ids:
+            continue
+        fig = await group_figures(db, g, start, end)
+        comb = fig.get("combined") or {}
+
+        def met(pct, target):
+            if target is None or pct is None:
+                return None
+            return pct >= target
+
+        rows = []
+        for m in members:
+            f = fig["members"].get(m.id) or {}
+            d = names.get(m.device_id)
+            rows.append({
+                "role": m.role, "isp": m.isp_name, "circuit": m.circuit_id,
+                "device": d.label if d else f"#{m.device_id}",
+                "ip": d.ip_address if d else "", "interface": m.interface,
+                "availability_pct": f.get("availability_pct"),
+                "down_seconds": f.get("down_seconds", 0.0),
+                "outages": f.get("outages", 0),
+                "longest_outage_seconds": f.get("longest_outage_seconds", 0.0),
+                "maintenance_seconds": f.get("maintenance_seconds", 0.0),
+                "target_pct": m.target_pct,
+                "met": met(f.get("availability_pct"), m.target_pct),
+            })
+        out.append({
+            "name": g.name, "site": g.site,
+            "combined_availability_pct": comb.get("availability_pct"),
+            "combined_down_seconds": comb.get("down_seconds", 0.0),
+            "combined_outages": comb.get("outages", 0),
+            "combined_longest_seconds": comb.get("longest_outage_seconds", 0.0),
+            "combined_target_pct": g.combined_target_pct,
+            "combined_met": met(comb.get("availability_pct"), g.combined_target_pct),
+            "combined_outage_log": (comb.get("outage_log") or [])[-50:],
+            "members": rows,
+        })
+    return {
+        "groups": out,
+        "note": (
+            "Combined downtime counts only the time every link of a group was "
+            "down at once -- the site had no connectivity. Per-link downtime is "
+            "each circuit on its own, the figure an ISP's SLA is assessed on. A "
+            "link is down when its interface reports down or its device is "
+            "unreachable. Unobserved time and maintenance windows are excluded."
+        ),
+    }
+
+
 async def _gather_device(db: AsyncSession, data: ReportData, params: dict) -> None:
     from app.api.routes.device_audit import build_dossier
     from app.models.audit_event import AuditEvent as _Event
 
     device_id = int(params.get("device_id"))
+    # The same headline every other kind leads with, scoped to this device.
+    await _gather_uptime_panel(db, data, params, device_ids=[device_id], single_device=True)
+
     # Reports are admin/auditor only, and both have full read of the trail,
     # so the whole history belongs in the document. The permission decision
     # is made at the route; this states which way it went.
@@ -955,6 +1047,7 @@ async def _gather_device(db: AsyncSession, data: ReportData, params: dict) -> No
                 "id": a.id, "severity": a.severity, "message": a.message,
                 "triggered_at": a.triggered_at, "resolved_at": a.resolved_at,
                 "age_hours": a.age_hours,
+                "state": a.state, "suppressed_by": a.suppressed_by,
             }
             for a in m.alerts
         ],

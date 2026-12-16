@@ -1,4 +1,5 @@
 import asyncio
+import re
 import os
 import time
 
@@ -19,12 +20,17 @@ router = APIRouter()
 
 _ALLOWED_ROLES = {"admin", "operator"}
 DEFAULT_SSH_PORT = 22
+DEFAULT_TELNET_PORT = 23
 
 
-def _parse_port(value) -> int | None:
-    """The requested SSH port, 22 when none is given, None when invalid."""
+def telnet_enabled() -> bool:
+    return os.environ.get("TELNET_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _parse_port(value, default: int = DEFAULT_SSH_PORT) -> int | None:
+    """The requested port, the protocol's default when none is given, None when invalid."""
     if value in (None, ""):
-        return DEFAULT_SSH_PORT
+        return default
     if isinstance(value, bool):
         return None
     try:
@@ -117,44 +123,60 @@ async def _get_device_ssh(device_id: int):
         return device, cred
 
 
-@router.websocket("/ws/ssh/{device_id}")
-async def ws_ssh(ws: WebSocket, device_id: int):
-    await ws.accept()
+async def _admit(ws: WebSocket, device_id: int, proto: str):
+    """Authenticate, check role and device access, choose the credential.
 
+    Shared by the SSH and Telnet consoles so both apply the same rules and
+    leave the same trail (`ssh.session.*` / `telnet.session.*`). Returns
+    None after closing the socket when the session may not start.
+    """
+    label = "SSH" if proto == "ssh" else "Telnet"
+    default_port = DEFAULT_SSH_PORT if proto == "ssh" else DEFAULT_TELNET_PORT
     try:
         auth_msg = await asyncio.wait_for(ws.receive_json(), timeout=5)
     except (asyncio.TimeoutError, ValueError):
         await ws.close(code=4001, reason="Expected auth message")
-        return
+        return None
 
     token = auth_msg.get("token", "")
     ssh_user = auth_msg.get("ssh_user") or ""
     ssh_pass = auth_msg.get("ssh_pass") or ""
-    ssh_port = _parse_port(auth_msg.get("ssh_port"))
+    ssh_port = _parse_port(auth_msg.get("ssh_port"), default_port)
 
     user = await _get_current_user(token)
     if not user:
         await audit.record_standalone(
-            "ssh.session.denied",
+            f"{proto}.session.denied",
             actor=_ws_actor(ws, None),
             object_type="device", object_id=device_id,
             outcome=audit.OUTCOME_DENIED,
             detail={"reason": "invalid or expired token"},
         )
         await ws.close(code=4001, reason="Invalid or expired token")
-        return
+        return None
     if user.role not in _ALLOWED_ROLES:
         await audit.record_standalone(
-            "ssh.session.denied",
+            f"{proto}.session.denied",
             actor=_ws_actor(ws, user),
             object_type="device", object_id=device_id,
             outcome=audit.OUTCOME_DENIED,
             detail={"reason": "role may not open shells", "role": user.role},
         )
-        await ws.close(code=4003, reason="Insufficient permissions for SSH access")
-        return
+        await ws.close(code=4003, reason=f"Insufficient permissions for {label} access")
+        return None
 
     actor = _ws_actor(ws, user)
+
+    if proto == "telnet" and not telnet_enabled():
+        await audit.record_standalone(
+            "telnet.session.denied", actor=actor,
+            object_type="device", object_id=device_id,
+            outcome=audit.OUTCOME_DENIED,
+            detail={"reason": "telnet is disabled on this server"},
+        )
+        await ws.send_text("\r\n\x1b[31mError: Telnet is turned off on this server.\x1b[0m\r\n")
+        await ws.close()
+        return None
 
     device, cred = await _get_device_ssh(device_id)
     async with AsyncSessionLocal() as session:
@@ -165,37 +187,37 @@ async def ws_ssh(ws: WebSocket, device_id: int):
         device = None
     elif writable is not None and device_id not in writable:
         await audit.record_standalone(
-            "ssh.session.denied", actor=actor,
+            f"{proto}.session.denied", actor=actor,
             object_type="device", object_id=device_id,
             outcome=audit.OUTCOME_DENIED,
             detail={"reason": "view-only access to this device"},
         )
         await ws.send_text("\r\n\x1b[31mError: You have view-only access to this device.\x1b[0m\r\n")
         await ws.close()
-        return
+        return None
     if not device:
         await audit.record_standalone(
-            "ssh.session.failed", actor=actor,
+            f"{proto}.session.failed", actor=actor,
             object_type="device", object_id=device_id,
             outcome=audit.OUTCOME_FAILURE,
             detail={"reason": "device not found"},
         )
         await ws.send_text("\r\n\x1b[31mError: Device not found.\x1b[0m\r\n")
         await ws.close()
-        return
+        return None
 
     target = device.label
 
     if ssh_port is None:
         await audit.record_standalone(
-            "ssh.session.failed", actor=actor,
+            f"{proto}.session.failed", actor=actor,
             object_type="device", object_id=device_id, object_label=target,
             outcome=audit.OUTCOME_FAILURE,
             detail={"reason": "invalid port", "requested_port": str(auth_msg.get("ssh_port"))[:20]},
         )
-        await ws.send_text("\r\n\x1b[31mError: SSH port must be a number from 1 to 65535.\x1b[0m\r\n")
+        await ws.send_text(f"\r\n\x1b[31mError: {label} port must be a number from 1 to 65535.\x1b[0m\r\n")
         await ws.close()
-        return
+        return None
 
     # Use inline credentials if provided, otherwise fall back to saved profile
     if ssh_user:
@@ -208,6 +230,9 @@ async def ws_ssh(ws: WebSocket, device_id: int):
         password = _decrypt_field(cred.password) or ""
         cred_source = "saved profile"
         cred_name = cred.name
+    elif proto == "telnet":
+        # Telnet can log in by hand at the device's own prompt.
+        username, password, cred_source, cred_name = None, None, "interactive", None
     else:
         await audit.record_standalone(
             "ssh.session.failed", actor=actor,
@@ -217,18 +242,27 @@ async def ws_ssh(ws: WebSocket, device_id: int):
         )
         await ws.send_text("\r\n\x1b[31mError: No SSH credentials provided and none saved for this device.\x1b[0m\r\n")
         await ws.close()
-        return
+        return None
 
-    # The login name and which profile was used are recorded; the password is
-    # not, and `ssh_pass` never reaches a detail dict. redaction.scrub() would
-    # strip it by key name if it did, but relying on that would be sloppy.
     session_context = {
         "username": username,
         "credential_source": cred_source,
         "credential": cred_name,
         "host": device.ip_address,
         "port": ssh_port,
+        "protocol": proto,
     }
+    return actor, device, target, username, password, ssh_port, session_context
+
+
+@router.websocket("/ws/ssh/{device_id}")
+async def ws_ssh(ws: WebSocket, device_id: int):
+    await ws.accept()
+    admitted = await _admit(ws, device_id, "ssh")
+    if admitted is None:
+        return
+    actor, device, target, username, password, ssh_port, session_context = admitted
+    session_context.pop("protocol", None)
 
     host = device.ip_address
     await ws.send_text(f"\r\nConnecting to {host} port {ssh_port} as {username}...\r\n")
@@ -333,4 +367,183 @@ async def ws_ssh(ws: WebSocket, device_id: int):
                 **session_context,
                 "duration_seconds": round(time.monotonic() - opened_at, 1),
             },
+        )
+
+
+# ── Telnet console (Task 5.2, RFP #26) ─────────────────────────────────────
+#
+# Same admission as SSH (role, device access, view-only refusal, audit), the
+# same browser terminal. Telnet is cleartext, so it can be switched off with
+# TELNET_ENABLED=false. The client speaks just enough of the protocol: it
+# agrees to the server echoing and suppressing go-ahead, reports its window
+# size and terminal type, and refuses every other option.
+
+IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
+OPT_ECHO, OPT_SGA, OPT_TTYPE, OPT_NAWS = 1, 3, 24, 31
+TELNET_CONNECT_TIMEOUT = 10
+AUTO_LOGIN_SECONDS = 20
+
+
+class TelnetFilter:
+    """Strips option negotiation from the byte stream and answers it."""
+
+    def __init__(self, cols: int = 120, rows: int = 40):
+        self.cols, self.rows = cols, rows
+        self._state = "data"
+        self._cmd = 0
+        self._sb: bytearray = bytearray()
+
+    def _reply(self, cmd: int, opt: int) -> bytes:
+        if cmd == WILL:
+            return bytes([IAC, DO if opt in (OPT_ECHO, OPT_SGA) else DONT, opt])
+        if cmd == DO:
+            if opt == OPT_NAWS:
+                size = self.cols.to_bytes(2, "big") + self.rows.to_bytes(2, "big")
+                size = size.replace(b"\xff", b"\xff\xff")
+                return bytes([IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS]) + size + bytes([IAC, SE])
+            if opt in (OPT_TTYPE, OPT_SGA):
+                return bytes([IAC, WILL, opt])
+            return bytes([IAC, WONT, opt])
+        return b""          # WONT / DONT need no answer
+
+    def feed(self, data: bytes) -> tuple[bytes, bytes]:
+        """(text for the terminal, bytes to send back to the device)."""
+        out, reply = bytearray(), bytearray()
+        for b in data:
+            st = self._state
+            if st == "data":
+                if b == IAC:
+                    self._state = "iac"
+                else:
+                    out.append(b)
+            elif st == "iac":
+                if b == IAC:
+                    out.append(IAC)
+                    self._state = "data"
+                elif b in (WILL, WONT, DO, DONT):
+                    self._cmd, self._state = b, "opt"
+                elif b == SB:
+                    self._sb, self._state = bytearray(), "sb"
+                else:
+                    self._state = "data"
+            elif st == "opt":
+                reply += self._reply(self._cmd, b)
+                self._state = "data"
+            elif st == "sb":
+                if b == IAC:
+                    self._state = "sb_iac"
+                else:
+                    self._sb.append(b)
+            elif st == "sb_iac":
+                if b == SE:
+                    if self._sb[:2] == bytes([OPT_TTYPE, 1]):      # SEND
+                        reply += bytes([IAC, SB, OPT_TTYPE, 0]) + b"XTERM" + bytes([IAC, SE])
+                    self._state = "data"
+                else:
+                    self._sb.append(b)
+                    self._state = "sb"
+        return bytes(out), bytes(reply)
+
+
+def telnet_escape(data: bytes) -> bytes:
+    """Bytes typed in the browser, with IAC doubled as the protocol requires."""
+    return data.replace(b"\xff", b"\xff\xff")
+
+
+_LOGIN_PROMPT = re.compile(rb"(login|username|user name)\s*:\s*$", re.I)
+_PASSWORD_PROMPT = re.compile(rb"password\s*:\s*$", re.I)
+
+
+@router.websocket("/ws/telnet/{device_id}")
+async def ws_telnet(ws: WebSocket, device_id: int):
+    await ws.accept()
+    admitted = await _admit(ws, device_id, "telnet")
+    if admitted is None:
+        return
+    actor, device, target, username, password, port, session_context = admitted
+    host = device.ip_address
+
+    await ws.send_text(f"\r\nConnecting to {host} port {port} over Telnet (unencrypted)...\r\n")
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port),
+                                                TELNET_CONNECT_TIMEOUT)
+    except (OSError, asyncio.TimeoutError) as e:
+        reason = "timed out" if isinstance(e, asyncio.TimeoutError) else str(e)[:200]
+        await audit.record_standalone(
+            "telnet.session.failed", actor=actor,
+            object_type="device", object_id=device_id, object_label=target,
+            outcome=audit.OUTCOME_FAILURE,
+            detail={**session_context, "reason": reason},
+        )
+        await ws.send_text(f"\r\n\x1b[31mTelnet connection failed: {reason}\x1b[0m\r\n")
+        await ws.close()
+        return
+
+    await ws.send_text("\x1b[32mConnected.\x1b[0m\r\n")
+    opened_at = time.monotonic()
+    await audit.record_standalone(
+        "telnet.session.open", actor=actor,
+        object_type="device", object_id=device_id, object_label=target,
+        detail=session_context,
+    )
+    tf = TelnetFilter()
+    login = {"user_sent": username is None, "pass_sent": password is None,
+             "until": time.monotonic() + AUTO_LOGIN_SECONDS, "tail": b""}
+
+    async def device_to_ws():
+        try:
+            while True:
+                data = await reader.read(4096)
+                if not data:
+                    break
+                text, reply = tf.feed(data)
+                if reply:
+                    writer.write(reply)
+                if text:
+                    await ws.send_text(text.decode("utf-8", errors="replace"))
+                    # Optional auto-login with the chosen credential, only
+                    # while the session is young and only at a prompt.
+                    if time.monotonic() < login["until"] and not (
+                            login["user_sent"] and login["pass_sent"]):
+                        tail = (login["tail"] + text)[-200:]
+                        login["tail"] = tail
+                        if not login["user_sent"] and _LOGIN_PROMPT.search(tail):
+                            writer.write(telnet_escape(username.encode()) + b"\r\n")
+                            login["user_sent"], login["tail"] = True, b""
+                        elif not login["pass_sent"] and _PASSWORD_PROMPT.search(tail):
+                            writer.write(telnet_escape((password or "").encode()) + b"\r\n")
+                            login["pass_sent"], login["tail"] = True, b""
+                    await writer.drain()
+        except Exception:
+            pass
+
+    async def ws_to_device():
+        try:
+            while True:
+                msg = await ws.receive_text()
+                writer.write(telnet_escape(msg.encode()))
+                await writer.drain()
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+
+    pumps = [asyncio.create_task(device_to_ws()), asyncio.create_task(ws_to_device())]
+    try:
+        # Either side ending ends the session.
+        await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in pumps:
+            t.cancel()
+        writer.close()
+        try:
+            await ws.send_text("\r\n\x1b[33mTelnet session closed.\x1b[0m\r\n")
+            await ws.close()
+        except Exception:
+            pass
+        await audit.record_standalone(
+            "telnet.session.close", actor=actor,
+            object_type="device", object_id=device_id, object_label=target,
+            detail={**session_context,
+                    "duration_seconds": round(time.monotonic() - opened_at, 1)},
         )

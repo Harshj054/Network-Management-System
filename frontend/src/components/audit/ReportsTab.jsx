@@ -16,6 +16,7 @@ const KINDS = [
   { value: 'combined', label: 'Compliance and activity' },
   { value: 'compliance', label: 'Compliance only' },
   { value: 'activity', label: 'Audit activity only' },
+  { value: 'daily_summary', label: 'Daily infrastructure summary' },
 ]
 
 const FORMATS = [
@@ -35,6 +36,7 @@ const KIND_LABELS = {
   combined: 'Compliance and activity',
   estate: 'Device estate',
   device: 'Single device',
+  daily_summary: 'Daily infrastructure summary',
 }
 
 const RANGES = [
@@ -82,7 +84,10 @@ function NewReportDialog({ open, onClose, sections, onCreated }) {
   const submit = async () => {
     setBusy(true)
     try {
-      const body = {
+      const daily = kind === 'daily_summary'
+      // The daily summary has its own sections; the server uses all of
+      // them, and with no period it covers the previous IST day.
+      const body = daily ? { kind, fmt } : {
         kind, fmt,
         sections: sections.filter((s) => chosen.has(s)),
       }
@@ -117,7 +122,8 @@ function NewReportDialog({ open, onClose, sections, onCreated }) {
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} loading={busy} disabled={chosen.size === 0}>
+          <Button onClick={submit} loading={busy}
+            disabled={kind !== 'daily_summary' && chosen.size === 0}>
             Generate
           </Button>
         </>
@@ -140,6 +146,13 @@ function NewReportDialog({ open, onClose, sections, onCreated }) {
             placeholder="e.g. Q4 ISMS evidence pack" />
         </div>
 
+        {kind === 'daily_summary' ? (
+          <p className="ui-meta m-0">
+            Covers availability, the day&apos;s alarms, utilisation, changes and end-of-life
+            exposure. With &ldquo;All recorded activity&rdquo; it covers the previous day (IST).
+            To produce it every day, set up a schedule under Scheduled reports.
+          </p>
+        ) : (
         <div>
           <span className="ui-meta">Sections</span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-1.5">
@@ -159,6 +172,7 @@ function NewReportDialog({ open, onClose, sections, onCreated }) {
             drawn against.
           </p>
         </div>
+        )}
       </div>
     </Modal>
   )

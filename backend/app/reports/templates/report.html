@@ -79,9 +79,9 @@
 </div>
 
 {# ──────────────────────────── uptime ───────────────────────────── #}
-{# Page two of every report that covers more than one device. The headline
-   the document is opened for, with its own arithmetic printed beside it so
-   a reader can check the figure rather than take it. #}
+{# Page two of every report, including a single-device one. The headline the
+   document is opened for, with its own arithmetic printed beside it so a
+   reader can check the figure rather than take it. #}
 {% if c.uptime_panel and c.uptime_panel.uptime_pct is not none %}
 {% set p = c.uptime_panel %}
 <section class="uptime-page">
@@ -534,6 +534,8 @@
 </section>
 {% endif %}
 
+{% include 'extra_sections.html' %}
+
 {# ───────────────────────────── attestation ─────────────────────── #}
 <section>
   <h2>Audit trail attestation</h2>
@@ -877,6 +879,46 @@
           <td>{% if o.ongoing %}<strong>still down</strong>{% else %}{{ o.recovered|dt }}{% endif %}</td>
           <td>{{ o.seconds|dur }}</td></tr>
       {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if 'estate_link_sla' in d.sections and c.estate_link_sla and c.estate_link_sla.groups %}
+<section>
+  <h2>Link SLA: combined and per ISP</h2>
+  <p>{{ c.estate_link_sla.note }}</p>
+  <table>
+    <thead>
+      <tr><th style="width:40mm">Link group</th><th style="width:28mm">Site</th>
+          <th>Combined availability</th><th>Combined downtime</th><th>Outages</th>
+          <th>Target</th></tr>
+    </thead>
+    <tbody>
+      {% for g in c.estate_link_sla.groups %}
+      <tr><td>{{ g.name }}</td><td>{{ g.site or '—' }}</td>
+          <td>{% if g.combined_availability_pct is not none %}{{ '%.3f'|format(g.combined_availability_pct) }}%{% else %}—{% endif %}</td>
+          <td>{{ g.combined_down_seconds|dur }}</td><td>{{ g.combined_outages }}</td>
+          <td>{% if g.combined_target_pct %}{{ g.combined_target_pct }}%{% if g.combined_met is false %} <strong>missed</strong>{% elif g.combined_met %} met{% endif %}{% else %}—{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <h3>Per link (ISP)</h3>
+  <table>
+    <thead>
+      <tr><th style="width:30mm">Group</th><th style="width:16mm">Role</th>
+          <th style="width:26mm">ISP / circuit</th><th style="width:34mm">Interface</th>
+          <th>Availability</th><th>Downtime</th><th>Outages</th><th>ISP target</th></tr>
+    </thead>
+    <tbody>
+      {% for g in c.estate_link_sla.groups %}{% for m in g.members %}
+      <tr><td>{{ g.name }}</td><td>{{ m.role }}</td>
+          <td>{{ m.isp or '—' }}{% if m.circuit %}<br><span class="mono">{{ m.circuit }}</span>{% endif %}</td>
+          <td>{{ m.device }}<br><span class="mono">{{ m.interface }}</span></td>
+          <td>{% if m.availability_pct is not none %}{{ '%.3f'|format(m.availability_pct) }}%{% else %}—{% endif %}</td>
+          <td>{{ m.down_seconds|dur }}</td><td>{{ m.outages }}</td>
+          <td>{% if m.target_pct %}{{ m.target_pct }}%{% if m.met is false %} <strong>missed</strong>{% elif m.met %} met{% endif %}{% else %}—{% endif %}</td></tr>
+      {% endfor %}{% endfor %}
     </tbody>
   </table>
 </section>

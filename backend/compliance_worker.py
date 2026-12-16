@@ -67,6 +67,113 @@ async def _run_once(trigger: str) -> int:
         return run.checks_failing
 
 
+# SLA standings and link SLAs (Tasks 3.2, 3.3) run here too, on their own
+# shorter timer: they share this worker's loop pattern and its singleton
+# lock, and neither needs anything the poller holds.
+SLA_INTERVAL_SECONDS = int(os.environ.get("SLA_INTERVAL_SECONDS", "300"))
+
+
+async def _sla_loop() -> None:
+    import redis.asyncio as aioredis
+    from app.core.config import settings
+    from app.sla import links, service
+    redis = aioredis.from_url(settings.REDIS_URL)
+    log.info("SLA evaluator starting (interval=%ss)", SLA_INTERVAL_SECONDS)
+    try:
+        while not _stop.is_set():
+            try:
+                stats = await service.evaluate_all(redis=redis)
+                link_stats = await links.evaluate_sla(redis=redis)
+                log.info("SLA run: %s SLA(s), %s standings, %s raised, %s cleared; "
+                         "%s link group(s), %s raised, %s cleared",
+                         stats["slas"], stats["standings"], stats["raised"], stats["cleared"],
+                         link_stats["groups"], link_stats["raised"], link_stats["cleared"])
+            except Exception:
+                log.exception("SLA run failed, continuing")
+            try:
+                await asyncio.wait_for(_stop.wait(), timeout=SLA_INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        await redis.aclose()
+
+
+RULES_TICK_SECONDS = int(os.environ.get("RULES_TICK_SECONDS", "30"))
+WORKFLOW_TICK_SECONDS = int(os.environ.get("WORKFLOW_TICK_SECONDS", "15"))
+
+
+async def _tick_loop(name: str, every: int, fn) -> None:
+    """Run `fn(redis)` every `every` seconds until stopped; never dies."""
+    import redis.asyncio as aioredis
+    from app.core.config import settings
+    redis = aioredis.from_url(settings.REDIS_URL)
+    log.info("%s starting (tick=%ss)", name, every)
+    try:
+        while not _stop.is_set():
+            try:
+                await fn(redis)
+            except Exception:
+                log.exception("%s failed, continuing", name)
+            try:
+                await asyncio.wait_for(_stop.wait(), timeout=every)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        await redis.aclose()
+
+
+async def _rules_tick(redis) -> None:
+    """Rule engine (Task 4.1) and sigma thresholds (Task 4.2): each rule or
+    profile runs on its own frequency; this only checks who is due."""
+    from app.alarms import baseline
+    from app.rules import engine as rules
+    r = await rules.run_due(redis=redis)
+    if r["rules"] or r["failed"]:
+        log.info("rules: %s run, %s raised, %s cleared, %s failed",
+                 r["rules"], r["raised"], r["cleared"], r["failed"])
+    b = await baseline.run_due(redis=redis)
+    if b["profiles"] or b["failed"]:
+        log.info("sigma: %s profile(s), %s raised, %s cleared, %s failed",
+                 b["profiles"], b["raised"], b["cleared"], b["failed"])
+
+
+REPORT_TICK_SECONDS = int(os.environ.get("REPORT_SCHEDULE_TICK_SECONDS", "60"))
+
+
+async def _reports_tick(redis) -> None:
+    """Scheduled reports (Task 9.2): run whichever schedules are due."""
+    from app.reports import schedule
+    r = await schedule.run_due()
+    if r["due"]:
+        log.info("report schedules: %s due, %s ran, %s failed", r["due"], r["ran"], r["failed"])
+
+
+async def _workflow_tick(redis) -> None:
+    from app.alarms import workflow
+    s = await workflow.sweep(redis=redis)
+    if any(s.values()):
+        log.info("workflow: %s", s)
+
+
+async def _workflow_listen() -> None:
+    import redis.asyncio as aioredis
+    from app.alarms import workflow
+    from app.core.config import settings
+    redis = aioredis.from_url(settings.REDIS_URL)
+    try:
+        while not _stop.is_set():
+            try:
+                await workflow.listen(settings.REDIS_URL, _stop, redis=redis)
+            except Exception:
+                log.exception("workflow listener dropped; retrying in 5 s")
+                try:
+                    await asyncio.wait_for(_stop.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    pass
+    finally:
+        await redis.aclose()
+
+
 async def main(args) -> int:
     lock = _acquire_lock()
     try:
@@ -78,6 +185,15 @@ async def main(args) -> int:
             loop.add_signal_handler(sig, _stop.set)
 
         log.info("Compliance worker starting (interval=%ss)", args.interval)
+        sla_task = asyncio.create_task(_sla_loop())
+        side_tasks = [
+            asyncio.create_task(_tick_loop("rule engine", RULES_TICK_SECONDS, _rules_tick)),
+            asyncio.create_task(_tick_loop("alarm workflow", WORKFLOW_TICK_SECONDS,
+                                           _workflow_tick)),
+            asyncio.create_task(_workflow_listen()),
+            asyncio.create_task(_tick_loop("report schedules", REPORT_TICK_SECONDS,
+                                           _reports_tick)),
+        ]
         while not _stop.is_set():
             try:
                 await _run_once("scheduled")
@@ -90,6 +206,8 @@ async def main(args) -> int:
                 await asyncio.wait_for(_stop.wait(), timeout=args.interval)
             except asyncio.TimeoutError:
                 pass
+        await sla_task
+        await asyncio.gather(*side_tasks, return_exceptions=True)
         log.info("Compliance worker stopped")
         return 0
     finally:

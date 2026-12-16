@@ -11,6 +11,7 @@ export default function TableContainer({
   attached = false,
   fill = false,
   className = '',
+  scrollRef,
 }) {
   // `fill` makes the card consume the space its parent leaves, so the table
   // bottom lands on the viewport bottom. The alternative — maxHeight with a
@@ -24,6 +25,7 @@ export default function TableContainer({
   return (
     <div className={`card-table ${className}`} style={cardStyle}>
       <div
+        ref={scrollRef}
         className="ui-table-scroll"
         style={{
           // minHeight:0 is what actually lets a flex child shrink below its

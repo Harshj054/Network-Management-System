@@ -1,0 +1,41 @@
+# OT edge collector (Task 10.2), for a host INSIDE the OT network.
+#
+#   docker compose -f docker-compose.ot-edge.yml up -d
+#
+# It polls the OT devices listed in its signed bundle and pushes results one
+# way through the data diode: UDP datagrams to the central ot_receiver, or
+# files into a folder the diode replicates. It never receives anything from
+# the central side and needs no database, no Redis and no inbound ports.
+#
+# Before the first start, carry across (e.g. on removable media):
+#   ./ot-edge/central.pub   the central public key (Pollers > OT > public key),
+#                           pinned once; bundles that do not verify are refused
+#   ./ot-edge/bundle.json   the signed bundle exported for this node. It holds
+#                           the HMAC key and SNMP communities: keep it 0600.
+# Replace bundle.json with a newer export to change the configuration; an
+# older serial is refused (rollback protection).
+services:
+  ot-edge:
+    image: netorbit-v3-backend:latest
+    container_name: nms_ot_edge
+    entrypoint: ["python", "-m", "ot_edge"]
+    restart: unless-stopped
+    environment:
+      OT_EDGE_BUNDLE: /ot/bundle.json
+      OT_EDGE_TRUST: /ot/central.pub
+      OT_EDGE_STATE: /ot/state
+      # Optional: forward syslog that OT devices send to this host (UDP).
+      # Also settable in the bundle ("syslog_port").
+      # OT_EDGE_SYSLOG_PORT: "5514"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./ot-edge:/ot
+      # File transport only: the folder the diode replicates (must match the
+      # "dir" in the bundle's transport).
+      # - /srv/diode/outbound:/diode/outbound
+    cap_add: [NET_RAW]   # ICMP reachability checks
+    # ports:             # only if OT_EDGE_SYSLOG_PORT is set
+    #   - "5514:5514/udp"
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

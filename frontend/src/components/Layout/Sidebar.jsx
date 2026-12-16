@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react'
-import { NavLink, useNavigate } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
-  LayoutDashboard, Server, KeyRound, Network, Radar, Bell, ScrollText, Binary,
+  Server, KeyRound, Network, Radar, Bell, ScrollText, Binary,
   Sun, Moon, LogOut, AlertTriangle, X, PanelLeftClose, PanelLeftOpen, ShieldCheck,
-  Layers,
+  Layers, Users, Timer, Activity, Gauge, Wrench, Target, Inbox, UsersRound, BellRing,
+  Waypoints, CalendarClock, LayoutGrid, TrendingUp, Volume2, FileText,
 } from 'lucide-react'
 import api from '../../api'
 import { useTheme } from '../../context/ThemeContext'
 import { useAuth } from '../../context/AuthContext'
 import { useRealtime } from '../../context/RealtimeContext'
 import CommandPalette from '../ui/CommandPalette'
-import { hiddenFromUser, isAuditor } from '../../utils/access'
+import AlertSoundsModal from '../notifications/AlertSounds'
+import { hiddenFromUser, isAuditor, reportAccess } from '../../utils/access'
 import useCommandPalette from '../ui/useCommandPalette'
 import { PRODUCT_NAME, ProductMark, ProductWordmark } from './BrandFooter'
+import { severityMeta } from '../ui/severity'
 
 /**
  * Navigation is grouped by operator intent rather than listed flat, so the
@@ -22,7 +25,11 @@ import { PRODUCT_NAME, ProductMark, ProductWordmark } from './BrandFooter'
 const NAV_SECTIONS = [
   {
     label: 'Overview',
-    items: [{ name: 'Dashboard', icon: LayoutDashboard, to: '/' }],
+    items: [
+      // The Operations overview ("/") is the default predefined dashboard.
+      { name: 'Dashboards', icon: LayoutGrid, to: '/dashboards', alsoActive: ['/'] },
+      { name: 'KPIs', icon: TrendingUp, to: '/kpis' },
+    ],
   },
   {
     label: 'Network',
@@ -30,12 +37,20 @@ const NAV_SECTIONS = [
       { name: 'Inventory', icon: Server, to: '/inventory' },
       { name: 'Discovery', icon: Radar, to: '/discovery', estateWide: true },
       { name: 'Topology', icon: Network, to: '/topology' },
+      { name: 'Traffic', icon: Activity, to: '/traffic' },
+      { name: 'WAN QoS', icon: Waypoints, to: '/wan-qos' },
+      { name: 'Lifecycle', icon: CalendarClock, to: '/lifecycle' },
       { name: 'MIB Browser', icon: Binary, to: '/mib' },
     ],
   },
   {
     label: 'Organisation',
-    items: [{ name: 'Groups', icon: Layers, to: '/groups', adminOnly: true }],
+    items: [
+      { name: 'Groups', icon: Layers, to: '/groups', adminOnly: true },
+      { name: 'Accounts', icon: Users, to: '/accounts', adminOnly: true },
+      // Polling settings and the pollers (formerly a separate Pollers entry).
+      { name: 'Polling', icon: Timer, to: '/polling', roles: ['admin', 'operator', 'auditor'] },
+    ],
   },
   {
     label: 'Access',
@@ -45,7 +60,15 @@ const NAV_SECTIONS = [
     label: 'Operations',
     items: [
       { name: 'Alerts', icon: Bell, to: '/alerts', badge: 'alerts' },
+      // Static thresholds, dynamic (sigma) thresholds and rules in one place.
+      { name: 'Thresholds & rules', icon: Gauge, to: '/thresholds' },
       { name: 'Logs', icon: ScrollText, to: '/logs' },
+      { name: 'Maintenance', icon: Wrench, to: '/maintenance' },
+      { name: 'SLA', icon: Target, to: '/sla' },
+      { name: 'Event sources', icon: Inbox, to: '/event-sources', adminOnly: true },
+      { name: 'Alarm workflow', icon: UsersRound, to: '/workflow', adminOnly: true },
+      // Everyone's own alert sounds are in the account menu (sidebar footer).
+      { name: 'Notifications', icon: BellRing, to: '/notifications', adminOnly: true },
     ],
   },
   {
@@ -53,7 +76,11 @@ const NAV_SECTIONS = [
     // an operational tool, and an operator should not reach for it in the
     // same motion as the alert list.
     label: 'Governance',
-    items: [{ name: 'Audit', icon: ShieldCheck, to: '/audit', estateWide: true, auditorKeeps: true }],
+    items: [
+      { name: 'Audit', icon: ShieldCheck, to: '/audit', estateWide: true, auditorKeeps: true },
+      // On-demand reports (formerly Audit → Reports) and scheduled reports.
+      { name: 'Reports', icon: FileText, to: '/reports', show: (u) => { const r = reportAccess(u); return r.reports || r.schedules } },
+    ],
   },
 ]
 
@@ -71,7 +98,11 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
   const { alerts, alertBanner, dismissBanner } = useRealtime()
   const [paletteOpen, setPaletteOpen] = useCommandPalette()
   const [pulse, setPulse] = useState(null)
+  const [soundsOpen, setSoundsOpen] = useState(false)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  // An item can also light up on routes it absorbed (Dashboards on "/").
+  const lit = (item, isActive) => isActive || Boolean(item.alsoActive?.includes(pathname))
 
   /* adminOnly: the page is for administrators. estateWide: the page covers every
      device, so an account limited to its groups has no use for it. auditorKeeps:
@@ -81,8 +112,10 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
       ...section,
       items: section.items.filter((item) => (
         (!item.adminOnly || user?.role === 'admin')
+        && (!item.roles || item.roles.includes(user?.role))
         && (!item.estateWide || !user?.restricted || (item.auditorKeeps && isAuditor(user)))
         && !hiddenFromUser(user, item.to)
+        && (!item.show || item.show(user))
       )),
     }))
     .filter((section) => section.items.length > 0)
@@ -124,7 +157,7 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
           style={{
             height: 36,
             background: 'var(--bg-elevated)',
-            borderBottom: `1px solid ${alertBanner.severity === 'critical' ? 'var(--danger)' : 'var(--warning)'}`,
+            borderBottom: `1px solid ${severityMeta(alertBanner.severity).bar}`,
             boxShadow: 'var(--elev-2)',
           }}
         >
@@ -132,13 +165,13 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
             <AlertTriangle
               size={14}
               className="shrink-0"
-              style={{ color: alertBanner.severity === 'critical' ? 'var(--danger)' : 'var(--warning)' }}
+              style={{ color: severityMeta(alertBanner.severity).bar }}
             />
             <span
               className="ui-badge"
               style={{
-                background: alertBanner.severity === 'critical' ? 'var(--danger-dim)' : 'var(--warning-dim)',
-                color: alertBanner.severity === 'critical' ? 'var(--danger)' : 'var(--warning)',
+                background: severityMeta(alertBanner.severity).bg,
+                color: severityMeta(alertBanner.severity).bar,
               }}
             >
               {alertBanner.severity}
@@ -268,15 +301,15 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
                     to={item.to}
                     end={item.to === '/'}
                     className="nav-item group relative flex items-center text-[12.5px] font-medium"
-                    style={({ isActive }) => ({
+                    style={({ isActive: navActive }) => { const isActive = lit(item, navActive); return ({
                       height: 34,
                       borderRadius: 'var(--r-md)',
                       background: isActive ? 'var(--sidebar-active)' : 'transparent',
                       color: isActive ? 'var(--accent)' : 'var(--text-secondary)',
                       ...rowStyle,
-                    })}
+                    }) }}
                   >
-                    {({ isActive }) => (
+                    {({ isActive: navActive }) => { const isActive = lit(item, navActive); return (
                       <>
                         {/* Inside the row, not at the rail's edge: the
                             marker used to sit outside the pill's rounded
@@ -325,7 +358,7 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
                           </span>
                         )}
                       </>
-                    )}
+                    ) }}
                   </NavLink>
                 ))}
               </div>
@@ -384,7 +417,7 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
             <div
               className="overflow-hidden min-w-0"
               style={{
-                width: expanded ? 96 : 0,
+                width: expanded ? 68 : 0,
                 opacity: expanded ? 1 : 0,
                 transition: 'width var(--dur) var(--ease), opacity var(--dur) var(--ease)',
               }}
@@ -403,6 +436,21 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
               </p>
             </div>
             <button
+              onClick={() => setSoundsOpen(true)}
+              title="My alert sounds"
+              aria-label="My alert sounds"
+              className="ui-icon-btn ui-icon-btn-sm shrink-0"
+              style={{
+                width: expanded ? 28 : 0,
+                opacity: expanded ? 1 : 0,
+                marginLeft: expanded ? 'auto' : 0,
+                pointerEvents: expanded ? 'auto' : 'none',
+                transition: 'width var(--dur) var(--ease), opacity var(--dur) var(--ease)',
+              }}
+            >
+              <Volume2 size={14} />
+            </button>
+            <button
               onClick={() => navigate('/change-password')}
               title="Change password"
               aria-label="Change password"
@@ -410,7 +458,6 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
               style={{
                 width: expanded ? 28 : 0,
                 opacity: expanded ? 1 : 0,
-                marginLeft: expanded ? 'auto' : 0,
                 pointerEvents: expanded ? 'auto' : 'none',
                 transition: 'width var(--dur) var(--ease), opacity var(--dur) var(--ease)',
               }}
@@ -436,6 +483,7 @@ export default function Sidebar({ expanded, pinned, onTogglePin, onHoverChange, 
       </aside>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <AlertSoundsModal open={soundsOpen} onClose={() => setSoundsOpen(false)} />
     </>
   )
 }

@@ -124,6 +124,9 @@ class AlertRow(BaseModel):
     resolved_at: datetime | None
     # Hours open, or hours it was open before resolution.
     age_hours: float | None
+    # Suppressed alarms are listed (with why) but not counted (decision 20).
+    state: str = "active"
+    suppressed_by: str | None = None
 
 
 class MonitoringPosture(BaseModel):

@@ -7,7 +7,7 @@ import api from '../api'
 import { useRealtime } from '../context/RealtimeContext'
 import {
   PageHeader, Button, Card, CardHeader, StatusBadge, EmptyState,
-  MetricSkeleton, PanelSkeleton, SegmentedControl, Tag,
+  MetricSkeleton, PanelSkeleton, SegmentedControl, SeverityBadge, SEVERITY_META, severityMeta,
 } from '../components/ui'
 import { fmtClock, fmtRelative, fmtRate } from '../utils/format'
 import AgentSetupPanel from '../components/dashboard/AgentSetupPanel'
@@ -17,7 +17,7 @@ import {
 import {
   Activity, Server, Zap, Play, Square, AlertTriangle, Bell, Network,
   RefreshCw, Cpu, MemoryStick, HardDrive, ShieldCheck, FileCode2, Radar,
-  ArrowUpRight, Gauge, Boxes, Wifi,
+  ArrowUpRight, Gauge, Boxes, Wifi, LayoutGrid,
 } from 'lucide-react'
 
 /**
@@ -45,11 +45,57 @@ const WINDOWS = [
 
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`)
 
+/* Realtime values live in leaf components. If the page itself subscribed to
+   the WebSocket, every poll_result would redraw all five charts and every
+   panel; now only these small pieces re-render. */
+function LiveStatTile({ mon, onClick }) {
+  const { deviceStatuses } = useRealtime()
+  const flips = Object.values(deviceStatuses || {})
+  const down = flips.length ? flips.filter((s) => s === 'down').length : (mon.down ?? 0)
+  return (
+    <StatTile
+      label="Under monitoring" value={mon.total ?? 0} icon={Server}
+      sub={`${mon.up ?? 0} up · ${down} not reachable`}
+      tone={down > 0 ? 'var(--warning)' : 'var(--text-primary)'}
+      onClick={onClick}
+    />
+  )
+}
+
+function LiveNumber({ fallback }) {
+  const { deviceStatuses } = useRealtime()
+  const flips = Object.values(deviceStatuses || {})
+  return flips.length ? flips.filter((s) => s === 'down').length : (fallback ?? 0)
+}
+
+function LiveAlertFeed({ recent }) {
+  const { alerts } = useRealtime()
+  const feed = (alerts?.length ? alerts : recent) ?? []
+  return (
+    <>
+      {feed.length === 0 && <li className="ui-meta">Nothing firing right now.</li>}
+      {feed.slice(0, 9).map((a) => (
+        <li key={a.id ?? `${a.message}-${a.triggered_at}`} className="flex items-start gap-2.5">
+          <AlertTriangle
+            size={13} className="shrink-0 mt-0.5" aria-hidden="true"
+            style={{ color: severityMeta(a.severity).bar }}
+          />
+          <span className="text-[12.5px] flex-1 min-w-0 truncate" style={{ color: 'var(--text-primary)' }}
+            title={a.message}>
+            {a.message}
+          </span>
+          <SeverityBadge severity={a.severity} />
+          <span className="ui-meta ui-num shrink-0">{fmtRelative(a.triggered_at)}</span>
+        </li>
+      ))}
+    </>
+  )
+}
+
 export default function Dashboard() {
   const { user } = useAuth()
-  const { groups, value: groupFilter, setValue: setGroupFilter } = useGroupScope('nms_dashboard_group')
+  const { groups, value: groupFilter, setValue: setGroupFilter } = useGroupScope('nms_dashboard_group', false)
   const navigate = useNavigate()
-  const { deviceStatuses, alerts: liveAlerts } = useRealtime()
 
   const [summary, setSummary] = useState(null)
   const [health, setHealth] = useState(null)
@@ -79,7 +125,23 @@ export default function Dashboard() {
     setRefreshing(false)
   }, [hours, groupFilter])
 
-  useEffect(() => { fetchAll({ initial: true }) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let cancelled = false
+    Promise.allSettled([
+      api.get('/dashboard/summary', { params: { hours: 24 } }),
+      api.get('/health'),
+      api.get('/poller/status'),
+    ]).then(([sRes, hRes, pRes]) => {
+      if (cancelled) return
+      if (sRes.status === 'fulfilled') { setSummary(sRes.value.data); setError('') }
+      else setError('Could not load dashboard data.')
+      if (hRes.status === 'fulfilled') setHealth(hRes.value.data)
+      if (pRes.status === 'fulfilled') setPoller(pRes.value.data)
+      setLastRefresh(new Date())
+      setLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   const changeWindow = (next) => {
     setHours(next)
@@ -111,26 +173,20 @@ export default function Dashboard() {
   const counts = summary?.counts ?? {}
   const compliance = summary?.compliance ?? {}
 
-  /* Realtime status is an overlay on the server's count, not a replacement:
-     the websocket only carries devices that have been polled since the page
-     opened, so trusting it alone makes the estate look smaller than it is. */
-  const liveDown = useMemo(() => {
-    const flips = Object.values(deviceStatuses || {})
-    if (!flips.length) return null
-    return flips.filter((s) => s === 'down').length
-  }, [deviceStatuses])
-
   const latest = trend.length ? trend[trend.length - 1] : null
-  const alertFeed = (liveAlerts?.length ? liveAlerts : summary?.alerts?.recent) ?? []
 
-  const topRows = (rows, key = 'value') =>
+  const topRows = useCallback((rows, key = 'value') =>
     (rows ?? []).map((r) => ({
       key: `${r.device_id}-${r.mount ?? ''}`,
       label: r.name,
       value: Number(r[key]),
       caption: r.mount,
       device_id: r.device_id,
-    }))
+    })), [])
+  const cpuRows = useMemo(() => topRows(summary?.top?.cpu), [summary, topRows])
+  const memoryRows = useMemo(() => topRows(summary?.top?.memory), [summary, topRows])
+  const storageRows = useMemo(() => topRows(summary?.top?.storage), [summary, topRows])
+  const pickDevice = useCallback((r) => navigate(`/inventory/${r.device_id}`), [navigate])
 
   const header = (
     <PageHeader
@@ -155,6 +211,9 @@ export default function Dashboard() {
             onChange={changeWindow}
             items={WINDOWS}
           />
+          <Button icon={LayoutGrid} onClick={() => navigate('/dashboards')} size="sm">
+            All dashboards
+          </Button>
           <Button icon={FileCode2} onClick={() => setSetupOpen(true)} size="sm">
             Setup scripts
           </Button>
@@ -200,12 +259,7 @@ export default function Dashboard() {
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          <StatTile
-            label="Under monitoring" value={mon.total ?? 0} icon={Server}
-            sub={`${mon.up ?? 0} up · ${mon.down ?? 0} not reachable`}
-            tone={mon.down > 0 ? 'var(--warning)' : 'var(--text-primary)'}
-            onClick={() => navigate('/inventory')}
-          />
+          <LiveStatTile mon={mon} onClick={() => navigate('/inventory')} />
           <StatTile
             label="Reporting" value={mon.reporting ?? 0} icon={Activity}
             sub={`of ${mon.total ?? 0} in the last hour`}
@@ -224,8 +278,14 @@ export default function Dashboard() {
           />
           <StatTile
             label="Open alerts" value={alertCounts.total ?? 0} icon={Bell}
-            sub={alertCounts.critical ? `${alertCounts.critical} critical` : 'none critical'}
-            tone={alertCounts.critical ? 'var(--danger)' : alertCounts.total ? 'var(--warning)' : 'var(--success)'}
+            sub={[
+              alertCounts.critical ? `${alertCounts.critical} critical` : 'none critical',
+              alertCounts.major ? `${alertCounts.major} major` : null,
+              alertCounts.minor ? `${alertCounts.minor} minor` : null,
+              alertCounts.suppressed ? `+${alertCounts.suppressed} suppressed` : null,
+            ].filter(Boolean).join(' · ')}
+            tone={alertCounts.critical ? 'var(--danger)' : alertCounts.major ? SEVERITY_META.major.fg
+              : alertCounts.total ? 'var(--warning)' : 'var(--success)'}
             onClick={() => navigate('/alerts')}
           />
           <StatTile
@@ -294,15 +354,15 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card className="p-5">
           <CardHeader title="Busiest CPU" action={<Cpu size={14} style={{ color: 'var(--text-muted)' }} />} />
-          <BarList rows={topRows(summary?.top?.cpu)} onPick={(r) => navigate(`/inventory/${r.device_id}`)} />
+          <BarList rows={cpuRows} onPick={pickDevice} />
         </Card>
         <Card className="p-5">
           <CardHeader title="Highest memory" action={<MemoryStick size={14} style={{ color: 'var(--text-muted)' }} />} />
-          <BarList rows={topRows(summary?.top?.memory)} onPick={(r) => navigate(`/inventory/${r.device_id}`)} />
+          <BarList rows={memoryRows} onPick={pickDevice} />
         </Card>
         <Card className="p-5">
           <CardHeader title="Fullest volumes" action={<HardDrive size={14} style={{ color: 'var(--text-muted)' }} />} />
-          <BarList rows={topRows(summary?.top?.storage)} onPick={(r) => navigate(`/inventory/${r.device_id}`)} />
+          <BarList rows={storageRows} onPick={pickDevice} />
         </Card>
         <Card className="p-5">
           <CardHeader
@@ -356,23 +416,7 @@ export default function Dashboard() {
               : <AlertVolume data={summary.alerts.trend} />}
           </div>
           <ul className="mt-4 pt-4 space-y-2 list-none p-0 m-0 flex-1" style={{ borderTop: '1px solid var(--border)' }}>
-            {alertFeed.length === 0 && <li className="ui-meta">Nothing firing right now.</li>}
-            {alertFeed.slice(0, 9).map((a) => (
-              <li key={a.id ?? `${a.message}-${a.triggered_at}`} className="flex items-start gap-2.5">
-                <AlertTriangle
-                  size={13} className="shrink-0 mt-0.5" aria-hidden="true"
-                  style={{ color: String(a.severity).toLowerCase() === 'critical' ? 'var(--danger)' : 'var(--warning)' }}
-                />
-                <span className="text-[12.5px] flex-1 min-w-0 truncate" style={{ color: 'var(--text-primary)' }}
-                  title={a.message}>
-                  {a.message}
-                </span>
-                <Tag tone={String(a.severity).toLowerCase() === 'critical' ? 'danger' : 'warning'}>
-                  {a.severity}
-                </Tag>
-                <span className="ui-meta ui-num shrink-0">{fmtRelative(a.triggered_at)}</span>
-              </li>
-            ))}
+            <LiveAlertFeed recent={summary?.alerts?.recent} />
           </ul>
         </Card>
 
@@ -446,7 +490,7 @@ export default function Dashboard() {
               {[
                 ['SNMP monitored', mon.total, 'var(--success)'],
                 ['Reachable, ping only', Math.max((estate.up ?? 0) - (mon.total ?? 0), 0), 'var(--accent)'],
-                ['Not reachable', liveDown ?? estate.down, 'var(--text-muted)'],
+                ['Not reachable', <LiveNumber fallback={estate.down} />, 'var(--text-muted)'],
               ].map(([l, v, c]) => (
                 <li key={l} className="flex items-center gap-2.5">
                   <span className="shrink-0" style={{ width: 8, height: 8, borderRadius: 2, background: c }} />

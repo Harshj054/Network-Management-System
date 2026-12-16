@@ -137,7 +137,11 @@ async def record(db: AsyncSession, action: str, **kwargs) -> int | None:
     """
     try:
         payload = _event_dict(action, **kwargs)
-        seqs = await db.run_sync(lambda s: _append_sync(s, [payload]))
+        # A SAVEPOINT bounds the advisory lock: if the append fails, rolling
+        # back the savepoint releases the lock instead of leaving the caller's
+        # transaction holding it until something eventually closes the session.
+        async with db.begin_nested():
+            seqs = await db.run_sync(lambda s: _append_sync(s, [payload]))
         return seqs[0] if seqs else None
     except Exception:
         log.exception("audit: failed to record %s", action)

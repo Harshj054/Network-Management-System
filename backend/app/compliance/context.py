@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_value
+from app.alarms.queries import open_alarms
 from app.models.active_alert import ActiveAlert
 from app.models.alert_rule import AlertRule
 from app.models.audit_event import AuditEvent
@@ -105,7 +106,7 @@ async def build_snapshot(db: AsyncSession, policy) -> Snapshot:
     snap.users = (await db.execute(select(User))).scalars().all()
     snap.alert_rules = (await db.execute(select(AlertRule))).scalars().all()
     snap.open_alerts = (
-        await db.execute(select(ActiveAlert).where(ActiveAlert.resolved_at.is_(None)))
+        await db.execute(open_alarms())
     ).scalars().all()
 
     links = (

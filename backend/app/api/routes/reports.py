@@ -149,6 +149,7 @@ async def create_report(
         "compliance": "Compliance report",
         "combined": "Audit and compliance report",
         "estate": "Device estate report",
+        "daily_summary": "Daily infrastructure summary",
     }
     if body.kind == "device":
         default_titles["device"] = (

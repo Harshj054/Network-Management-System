@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { RotateCcw, LogIn, User, Lock, Hash } from 'lucide-react'
+import { RotateCcw, LogIn, User, Lock, Hash, AlertTriangle } from 'lucide-react'
 
 // The terminal keeps its own dark canvas regardless of the application theme —
 // a shell should not change colour when the UI theme is toggled. These two
@@ -15,16 +15,20 @@ const TERMINAL_INPUT = {
   color: '#e8e6e3',
 }
 
-const DEFAULT_PORT = 22
-// The last port used for each device is remembered in this browser.
-const portKey = (deviceId) => `nms_ssh_port_${deviceId}`
+const DEFAULT_PORTS = { ssh: 22, telnet: 23 }
+const PROTO_LABEL = { ssh: 'SSH', telnet: 'Telnet' }
+// The last port used for each device and protocol is remembered in this browser.
+const portKey = (deviceId, proto = 'ssh') => (proto === 'ssh' ? `nms_ssh_port_${deviceId}` : `nms_${proto}_port_${deviceId}`)
 
-function readSavedPort(deviceId) {
+function readSavedPort(deviceId, proto = 'ssh') {
+  const fallback = String(DEFAULT_PORTS[proto])
   try {
-    const n = Number(localStorage.getItem(portKey(deviceId)))
-    return Number.isInteger(n) && n >= 1 && n <= 65535 ? String(n) : String(DEFAULT_PORT)
+    const raw = localStorage.getItem(portKey(deviceId, proto))
+    if (raw === null) return fallback
+    const n = Number(raw)
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? String(n) : fallback
   } catch {
-    return String(DEFAULT_PORT)
+    return fallback
   }
 }
 
@@ -42,6 +46,9 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
   const wsRef = useRef(null)
 
   const [phase, setPhase] = useState('login')
+  // SSH, or Telnet for devices without it (Task 5.2). Same checks and audit.
+  const [protocol, setProtocol] = useState('ssh')
+  const telnet = protocol === 'telnet'
   const [username, setUsername] = useState(savedCred?.username || '')
   const [password, setPassword] = useState('')
   const [port, setPort] = useState(() => readSavedPort(deviceId))
@@ -100,7 +107,7 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
     fitRef.current = fitAddon
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const wsUrl = `${proto}://${window.location.host}/api/ws/ssh/${deviceId}`
+    const wsUrl = `${proto}://${window.location.host}/api/ws/${protocol}/${deviceId}`
 
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
@@ -113,9 +120,9 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
         token,
         ssh_user: !useProfileCreds && username ? username : null,
         ssh_pass: !useProfileCreds && username ? password : null,
-        ssh_port: portNumber ?? DEFAULT_PORT,
+        ssh_port: portNumber ?? DEFAULT_PORTS[protocol],
       }))
-      term.writeln('\x1b[90m--- Establishing SSH session... ---\x1b[0m')
+      term.writeln(`\x1b[90m--- Establishing ${PROTO_LABEL[protocol]} session... ---\x1b[0m`)
       setPhase('connected')
     }
 
@@ -154,10 +161,15 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
   const handleConnect = (e) => {
     e.preventDefault()
     if (portNumber === null) return
-    try { localStorage.setItem(portKey(deviceId), String(portNumber)) } catch { /* not remembered */ }
+    try { localStorage.setItem(portKey(deviceId, protocol), String(portNumber)) } catch { /* not remembered */ }
     setPhase('connecting')
     // Small delay to let React render the container div before we try to use it
     setTimeout(() => setConnectTrigger((c) => c + 1), 50)
+  }
+
+  const switchProtocol = (p) => {
+    setProtocol(p)
+    setPort(readSavedPort(deviceId, p))
   }
 
   const handleReconnect = () => {
@@ -189,11 +201,41 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
             >
               <LogIn size={20} aria-hidden="true" />
             </div>
-            <h3 className="text-[15px] font-semibold" style={{ color: '#e8e6e3' }}>SSH session</h3>
+            <h3 className="text-[15px] font-semibold" style={{ color: '#e8e6e3' }}>{PROTO_LABEL[protocol]} session</h3>
             <p className="text-[11.5px] mt-1" style={{ color: '#8a8580' }}>
               Authenticate to open an interactive shell
             </p>
           </div>
+
+          <div role="radiogroup" aria-label="Protocol" className="flex gap-1 p-1" style={{ borderRadius: 'var(--r-md)', background: 'rgba(255,255,255,0.04)' }}>
+            {['ssh', 'telnet'].map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="radio"
+                aria-checked={protocol === p}
+                onClick={() => switchProtocol(p)}
+                className="flex-1 text-[12.5px] font-medium py-1.5"
+                style={{
+                  borderRadius: 'var(--r-sm)',
+                  background: protocol === p ? 'var(--accent-dim)' : 'transparent',
+                  color: protocol === p ? 'var(--accent)' : '#8a8580',
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {PROTO_LABEL[p]}
+              </button>
+            ))}
+          </div>
+
+          {telnet && (
+            <div className="flex items-start gap-2 px-3 py-2 text-[11.5px]" role="note"
+                 style={{ borderRadius: 'var(--r-md)', background: 'rgba(224,175,104,0.10)', border: '1px solid rgba(224,175,104,0.35)', color: '#e0af68' }}>
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>Telnet is unencrypted: everything, including the password, crosses the network in clear text. Use SSH where the device supports it.</span>
+            </div>
+          )}
 
           {savedCred && (
             <label
@@ -236,8 +278,8 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
                     onChange={(e) => setUsername(e.target.value)}
                     className="ui-input"
                     style={TERMINAL_INPUT}
-                    placeholder="root"
-                    required={!useProfileCreds}
+                    placeholder={telnet ? 'optional' : 'root'}
+                    required={!useProfileCreds && !telnet}
                     autoComplete="off"
                     autoFocus
                   />
@@ -281,7 +323,7 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
                   ...TERMINAL_INPUT,
                   ...(portNumber === null ? { borderColor: '#f7768e', boxShadow: '0 0 0 1px #f7768e' } : null),
                 }}
-                placeholder="22"
+                placeholder={String(DEFAULT_PORTS[protocol])}
                 required
                 autoComplete="off"
                 aria-invalid={portNumber === null || undefined}
@@ -289,7 +331,7 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
               />
             </div>
             <p id="ssh-port-help" className="text-[10.5px] mt-1" style={{ color: portNumber === null ? '#f7768e' : '#6a655f' }}>
-              {portNumber === null ? 'Enter a port from 1 to 65535.' : 'Default is 22. Remembered for this device.'}
+              {portNumber === null ? 'Enter a port from 1 to 65535.' : `Default is ${DEFAULT_PORTS[protocol]}. Remembered for this device.`}
             </p>
           </div>
 
@@ -304,7 +346,9 @@ export default function SshTerminal({ deviceId, token, savedCred }) {
           </button>
 
           <p className="text-[10.5px] text-center leading-relaxed" style={{ color: '#6a655f' }}>
-            Credentials are sent over the encrypted session channel and are never written to the URL.
+            {telnet
+              ? 'Leave the username empty to log in at the device prompt. A username given here is typed at the login prompt for you.'
+              : 'Credentials are sent over the encrypted session channel and are never written to the URL.'}
           </p>
         </form>
       </div>

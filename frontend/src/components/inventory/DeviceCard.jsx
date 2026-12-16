@@ -1,7 +1,8 @@
 import { deviceName } from '../../utils/device'
-import { ScanLine, ExternalLink, Trash2 } from 'lucide-react'
+import { ScanLine, ExternalLink, Trash2, Pencil, Globe, ShieldAlert } from 'lucide-react'
 import { Card, StatusBadge, Tag, Value, Button, ActionMenu } from '../ui'
 import { DEVICE_ICONS, deviceIconKey } from './deviceIcon'
+import MaintenanceBadge from '../maintenance/MaintenanceBadge'
 
 /**
  * One device as a card. Presentation only — every value comes from the same
@@ -16,6 +17,7 @@ import { DEVICE_ICONS, deviceIconKey } from './deviceIcon'
  */
 export default function DeviceCard({
   device,
+  status,
   isSelected,
   isScanning,
   scanDisabled,
@@ -23,7 +25,10 @@ export default function DeviceCard({
   onToggleSelect,
   onScan,
   onOpen,
+  onOpenWebUi,
   onDelete,
+  onRename,
+  menuExtras,
 }) {
   const Icon = DEVICE_ICONS[deviceIconKey(device)]
   const label = deviceName(device)
@@ -55,7 +60,8 @@ export default function DeviceCard({
 
         <Icon size={15} className="shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
 
-        <StatusBadge status={device._status || 'unknown'} />
+        <StatusBadge status={status || 'unknown'} />
+        <MaintenanceBadge deviceId={device.id} compact />
 
         <span onClick={stop} className="ml-auto shrink-0 flex">
           <ActionMenu
@@ -66,6 +72,17 @@ export default function DeviceCard({
                 icon: ExternalLink,
                 onSelect: () => onOpen(device.id),
               },
+              ...(onOpenWebUi ? [{
+                label: 'Open web UI',
+                icon: Globe,
+                onSelect: () => onOpenWebUi(device.id),
+              }] : []),
+              ...(onRename ? [{
+                label: 'Edit device name',
+                icon: Pencil,
+                onSelect: () => onRename(device),
+              }] : []),
+              ...(menuExtras ? menuExtras(device) : []),
               {
                 label: 'Delete device',
                 icon: Trash2,
@@ -86,6 +103,11 @@ export default function DeviceCard({
           title={device.ip_address}
         >
           {device.ip_address}
+          {device.is_critical && (
+            <span className="inv-critical" title="Critical infrastructure">
+              <ShieldAlert size={13} aria-label="Critical infrastructure" />
+            </span>
+          )}
         </p>
         <p className="text-[12px] truncate m-0 mt-0.5" style={{ color: 'var(--text-secondary)' }}>
           <Value>{device.display_name || device.hostname}</Value>
@@ -94,7 +116,7 @@ export default function DeviceCard({
           className="ui-meta font-mono truncate m-0 mt-1"
           title={device.os_info || undefined}
         >
-          {device._status === 'up'
+          {status === 'up'
             ? (device.os_info || 'Pending poll')
             : <Value>{null}</Value>}
         </p>
@@ -107,11 +129,11 @@ export default function DeviceCard({
       <div className="flex items-center gap-1.5 mt-auto pt-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
         <StatusBadge status={device.snmp_status === 'on' ? 'on' : 'off'} dot={false} />
 
-        {device.credentials?.length
+        {device.credential_names?.length
           ? (
             <span className="flex items-center gap-1 min-w-0">
-              <Tag>{device.credentials[0].name}</Tag>
-              {device.credentials.length > 1 && <Tag>+{device.credentials.length - 1}</Tag>}
+              <Tag>{device.credential_names[0]}</Tag>
+              {device.credential_names.length > 1 && <Tag>+{device.credential_names.length - 1}</Tag>}
             </span>
           )
           : <span className="ui-meta truncate">No credential</span>}

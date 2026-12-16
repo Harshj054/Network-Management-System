@@ -1,0 +1,16 @@
+# V3 instance (ports 5000/5010). Gives every container and image its own name
+# so this stack never replaces the V2-YOTA containers on ports 3000/3010.
+services:
+  db:          { container_name: nms_v3_db }
+  redis:       { container_name: nms_v3_redis }
+  backend:     { container_name: nms_v3_backend,     image: netorbit-v3-backend:latest }
+  poller:      { container_name: nms_v3_poller,      image: netorbit-v3-backend:latest }
+  compliance:  { container_name: nms_v3_compliance,  image: netorbit-v3-backend:latest }
+  rollup:      { container_name: nms_v3_rollup,      image: netorbit-v3-backend:latest }
+  event_poller: { container_name: nms_v3_event_poller, image: netorbit-v3-backend:latest }
+  notifier:    { container_name: nms_v3_notifier,    image: netorbit-v3-backend:latest }
+  topology:    { container_name: nms_v3_topology,    image: netorbit-v3-backend:latest }
+  webproxy:    { container_name: nms_v3_webproxy,    image: netorbit-v3-backend:latest }
+  syslog:      { container_name: nms_v3_syslog,      image: netorbit-v3-backend:latest }
+  ot_receiver: { container_name: nms_v3_ot_receiver, image: netorbit-v3-backend:latest }
+  frontend:    { container_name: nms_v3_frontend,    image: netorbit-v3-frontend:latest }

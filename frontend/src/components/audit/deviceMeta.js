@@ -1,3 +1,4 @@
+import { SEVERITY_META } from '../ui/severity'
 /**
  * Shared vocabulary for the device estate views.
  *
@@ -29,11 +30,10 @@ export const SNMP_STYLE = {
   unknown: { background: 'var(--bg-hover)', color: 'var(--text-secondary)' },
 }
 
-export const SEVERITY_STYLE = {
-  critical: { background: 'var(--danger-dim)', color: 'var(--danger)' },
-  warning: { background: 'var(--warning-dim)', color: 'var(--warning)' },
-  info: { background: 'var(--bg-hover)', color: 'var(--text-secondary)' },
-}
+/* Alarm severities (RFP #11): the same four colours as SeverityBadge. */
+export const SEVERITY_STYLE = Object.fromEntries(
+  Object.entries(SEVERITY_META).map(([k, m]) => [k, { background: m.bg, color: m.fg }]),
+)
 
 /** Identity fields the dossier reports on, in the order it reports them. */
 export const IDENTITY_FIELDS = [

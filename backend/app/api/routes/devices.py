@@ -1,8 +1,10 @@
 import asyncio
 import ipaddress
+import json
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,13 +16,18 @@ from app.core.access import (
     ensure_device_access,
     refuse_if_restricted,
 )
+from app.alarms.parents import check_parent
 from app.core.database import get_db
+from app.core.device_query import query_devices
+from app.core.metric_purge import purge_in_background
 from app.api.deps import ACTION_ROLES, require_role, get_current_user
 from app.models.device import Device
 from app.models.credential import Credential
 from app.models.installed_software import InstalledSoftware
 from app.models.user import User
-from app.schemas.device import DeviceCreate, DeviceOut, DeviceUpdate
+from app.schemas.device import (
+    DeviceCreate, DeviceOut, DeviceQueryPage, DeviceType, DeviceUpdate,
+)
 from app.core.security import decrypt_value
 from app.models.device_credential import device_credentials
 
@@ -72,9 +79,58 @@ async def list_devices(
     return [d for d in devices if in_net(d)]
 
 
+@router.get("/query", response_model=DeviceQueryPage)
+async def query_inventory_devices(
+    q: str | None = Query(None, max_length=200),
+    status: str = Query("all", max_length=20),
+    column_filters: str | None = Query(None, description="JSON object of column filters"),
+    group_id: int | None = None,
+    branch_id: int | None = None,
+    sort: str = Query("ip_address", max_length=32),
+    order: Literal["asc", "desc"] = "asc",
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    include_uptime: bool = True,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """The Inventory list: one page, already filtered and sorted.
+
+    Unlike /devices this returns a small row (no full credential objects, no
+    audit attributes) and a `counts` object for the status tabs, so the page
+    never has to download and re-derive the whole estate.
+    """
+    try:
+        filters = json.loads(column_filters) if column_filters else {}
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid column filters") from exc
+    if not isinstance(filters, dict):
+        raise HTTPException(status_code=400, detail="Invalid column filters")
+    return await query_devices(
+        db, user, q=q, status=status, column_filters=filters,
+        group_id=group_id, branch_id=branch_id, sort=sort, order=order,
+        limit=limit, offset=offset, include_uptime=include_uptime,
+    )
+
+
+FILTER_KEYS = {"q", "status", "column_filters", "group_id", "branch_id", "sort", "order"}
+
+
+async def _ids_from_filters(db: AsyncSession, user: User, filters: dict) -> list[int]:
+    """Resolve a "select all matching" action without sending ids to the browser."""
+    kwargs = {k: v for k, v in filters.items() if k in FILTER_KEYS}
+    if isinstance(kwargs.get("column_filters"), str):
+        kwargs["column_filters"] = json.loads(kwargs["column_filters"] or "{}")
+    result = await query_devices(
+        db, user, ids_only=True, include_uptime=False, limit=1, **kwargs
+    )
+    return result["ids"]
+
+
 class RescanRequest(BaseModel):
     device_ids: list[int] = []
     all: bool = False
+    filters: dict | None = None
 
 
 @router.post("/rescan")
@@ -86,11 +142,16 @@ async def rescan_devices(
     """Force re-ping + SNMP fingerprint for specific devices or all devices."""
     from discovery_worker import scan_host
 
-    if body.all:
+    if body.filters:
+        ids = await _ids_from_filters(db, user, body.filters)
+        result = await db.execute(select(Device).where(Device.id.in_(ids))) if ids else None
+    elif body.all:
         result = await db.execute(select(Device))
     elif body.device_ids:
         result = await db.execute(select(Device).where(Device.id.in_(body.device_ids)))
     else:
+        return []
+    if result is None:
         return []
 
     devices = result.scalars().all()
@@ -207,6 +268,124 @@ async def create_device(
     return device
 
 
+BULK_TYPE_LIMIT = 1000
+
+
+class BulkTypeRequest(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=BULK_TYPE_LIMIT)
+    device_type: DeviceType | None = None
+
+
+@router.post("/bulk-type", response_model=list[DeviceOut])
+async def bulk_set_type(
+    body: BulkTypeRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(["admin", "operator"])),
+):
+    """Give several devices the same role (switch, server, ...) at once.
+
+    Same rights as editing one device. Each change goes through the ORM, so
+    the audit trail records every device individually.
+    """
+    ids = sorted(set(body.device_ids))
+    await ensure_can_change(db, user, *ids)
+    devices = (await db.execute(select(Device).where(Device.id.in_(ids)))).scalars().all()
+    if len(devices) != len(ids):
+        raise HTTPException(status_code=404, detail="Some of these devices no longer exist. Reload and try again.")
+    for d in devices:
+        d.device_type = body.device_type
+    await db.commit()
+    for d in devices:
+        await db.refresh(d)
+    return devices
+
+
+class BulkFlagsRequest(BaseModel):
+    device_ids: list[int] = Field(default_factory=list, max_length=BULK_TYPE_LIMIT)
+    filters: dict | None = None
+    is_critical: bool | None = None
+    is_hidden: bool | None = None
+
+
+@router.post("/bulk-flags", response_model=list[DeviceOut])
+async def bulk_set_flags(
+    body: BulkFlagsRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(["admin", "operator"])),
+):
+    """Mark or unmark several devices as critical, or hide or unhide them.
+
+    Fields left out are not changed. Same rights as editing one device, and
+    each device is audited individually.
+    """
+    changes = body.model_dump(include={"is_critical", "is_hidden"}, exclude_none=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="Nothing to change")
+    ids = (await _ids_from_filters(db, user, body.filters)) if body.filters else sorted(set(body.device_ids))
+    if not ids:
+        return []
+    await ensure_can_change(db, user, *ids)
+    devices = (await db.execute(select(Device).where(Device.id.in_(ids)))).scalars().all()
+    if len(devices) != len(ids):
+        raise HTTPException(status_code=404, detail="Some of these devices no longer exist. Reload and try again.")
+    for d in devices:
+        for k, v in changes.items():
+            setattr(d, k, v)
+    await db.commit()
+    for d in devices:
+        await db.refresh(d)
+    return devices
+
+
+class BulkParentRequest(BaseModel):
+    device_ids: list[int] = Field(default_factory=list, min_length=1, max_length=BULK_TYPE_LIMIT)
+    # None removes the parent.
+    parent_device_id: int | None = None
+
+
+class ParentAssignment(BaseModel):
+    device_id: int
+    parent_device_id: int | None = None
+
+
+class BulkParentsRequest(BaseModel):
+    """Different parents for different devices: accepting "Suggest parents"."""
+    assignments: list[ParentAssignment] = Field(default_factory=list, min_length=1,
+                                                max_length=BULK_TYPE_LIMIT)
+
+
+@router.post("/bulk-parent", response_model=list[DeviceOut])
+async def bulk_set_parent(
+    body: BulkParentRequest | BulkParentsRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(["admin", "operator"])),
+):
+    """Set (or clear) the parent device of several devices at once.
+
+    Either one parent for `device_ids`, or `assignments`, one per device.
+    Each device is audited individually, as with editing one.
+    """
+    if isinstance(body, BulkParentRequest):
+        plan = {d: body.parent_device_id for d in dict.fromkeys(body.device_ids)}
+    else:
+        plan = {a.device_id: a.parent_device_id for a in body.assignments}
+    ids = sorted(plan)
+    await ensure_can_change(db, user, *ids)
+    for parent in {p for p in plan.values() if p is not None}:
+        await ensure_device_access(db, user, parent)
+    for device_id, parent in plan.items():
+        await check_parent(db, device_id, parent, pending=plan)
+    devices = (await db.execute(select(Device).where(Device.id.in_(ids)))).scalars().all()
+    if len(devices) != len(ids):
+        raise HTTPException(status_code=404, detail="Some of these devices no longer exist. Reload and try again.")
+    for d in devices:
+        d.parent_device_id = plan[d.id]
+    await db.commit()
+    for d in devices:
+        await db.refresh(d)
+    return devices
+
+
 @router.put("/{device_id}", response_model=DeviceOut)
 async def update_device(
     device_id: int,
@@ -225,7 +404,18 @@ async def update_device(
     device = result.scalar_one_or_none()
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
-    updates = body.model_dump(exclude_unset=True, exclude={"credential_ids"})
+    updates = body.model_dump(exclude_unset=True, exclude={"credential_ids", "custom_fields"})
+    if "site_id" in updates and updates["site_id"] is not None:
+        from app.models.geo import Site
+        if await db.get(Site, updates["site_id"]) is None:
+            raise HTTPException(status_code=404, detail="Site not found")
+    if body.custom_fields:
+        from app.api.routes.custom_fields import apply_custom_values
+        await apply_custom_values(db, device, body.custom_fields)
+    if "parent_device_id" in updates:
+        await check_parent(db, device_id, updates["parent_device_id"])
+        if updates["parent_device_id"] is not None:
+            await ensure_device_access(db, user, updates["parent_device_id"])
     if "display_name" in updates:
         updates["display_name"] = (updates["display_name"] or "").strip() or None
     for field, value in updates.items():
@@ -241,7 +431,8 @@ BULK_DELETE_LIMIT = 1000
 
 
 class BulkDeleteRequest(BaseModel):
-    device_ids: list[int] = Field(min_length=1, max_length=BULK_DELETE_LIMIT)
+    device_ids: list[int] = Field(default_factory=list, max_length=BULK_DELETE_LIMIT)
+    filters: dict | None = None
 
 
 def _label(device: Device) -> str:
@@ -262,10 +453,13 @@ async def bulk_delete_devices(
     """Delete several devices in one transaction: all of them, or none.
 
     Each device goes through the ORM, as a single delete does, so the audit
-    trail records every one individually. Their metrics, alerts, syslogs and
-    links go with them through the foreign keys' ON DELETE CASCADE.
+    trail records every one individually. Their alerts, syslogs and links go
+    with them through the foreign keys' ON DELETE CASCADE; their metric
+    history, far larger, is purged in the background after the commit.
     """
-    ids = set(body.device_ids)
+    ids = set(await _ids_from_filters(db, user, body.filters)) if body.filters else set(body.device_ids)
+    if not ids:
+        return {"deleted": 0}
 
     # A device outside the account's scope is reported as missing, the same
     # 404 a single delete gives, so this cannot be used to probe for devices.
@@ -301,6 +495,9 @@ async def bulk_delete_devices(
     for device in devices:
         await db.delete(device)
     await db.commit()
+    # Their metric history is removed afterwards, in batches: deleting it here
+    # is what used to keep this request open for minutes.
+    purge_in_background(d.id for d in devices)
     return {"deleted": len(devices)}
 
 
@@ -317,6 +514,7 @@ async def delete_device(
         raise HTTPException(status_code=404, detail="Device not found")
     await db.delete(device)
     await db.commit()
+    purge_in_background([device_id])
 
 
 @router.get("/uptime/all")

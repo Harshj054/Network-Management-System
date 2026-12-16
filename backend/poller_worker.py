@@ -24,6 +24,7 @@ from sqlalchemy import select, insert, delete, tuple_, update
 from app.core.config import settings
 from discovery_worker import parse_os_info, parse_sys_descr, ping_host, guess_os_from_ttl
 from app.core.database import AsyncSessionLocal
+from app.core.metric_purge import purge_orphan_metrics
 from app.core.security import decrypt_value
 from app.models.device import Device
 from app.models.credential import Credential
@@ -56,174 +57,13 @@ def acquire_singleton_lock() -> None:
     _lock_file.flush()
 
 
-CPU_OIDS = [
-    ("1.3.6.1.4.1.9.2.1.58.0", "direct"),
-    ("1.3.6.1.4.1.2021.11.11.0", "invert"),
-    ("1.3.6.1.2.1.25.3.3.1.2.1", "direct"),
-]
-MEM_OIDS_UCD = [
-    ("1.3.6.1.4.1.2021.4.5.0", "1.3.6.1.4.1.2021.4.6.0", "1.3.6.1.4.1.2021.4.14.0", "1.3.6.1.4.1.2021.4.15.0"),
-]
-# Two uptimes, and they are not the same measurement.
-#
-# sysUpTime is defined as the time since the *network management portion* of
-# the system was re-initialised -- on a Linux host that is when snmpd last
-# started, not when the machine booted. Enabling SNMP on a server that has
-# been up for months therefore reports minutes. Measured across the estate,
-# 8 of 15 SNMP devices were under-reporting this way, one of them by 480
-# days.
-#
-# hrSystemUptime is the host's own uptime, which is what the page means by
-# the word. It is part of Host Resources, so a firewall, a printer and some
-# Windows agents do not answer it at all -- hence the fallback rather than a
-# replacement. Both are TimeTicks (hundredths of a second), so the stored
-# unit is identical either way and history stays comparable.
-HR_SYSTEM_UPTIME_OID = "1.3.6.1.2.1.25.1.1.0"
-UPTIME_OID = "1.3.6.1.2.1.1.3.0"
-SYS_DESCR_OID = "1.3.6.1.2.1.1.1.0"
-SYS_OBJECT_ID_OID = "1.3.6.1.2.1.1.2.0"
-SYS_NAME_OID = "1.3.6.1.2.1.1.5.0"
-SYS_LOCATION_OID = "1.3.6.1.2.1.1.6.0"
-
-# IANA enterprise numbers, used only when sysDescr does not name the vendor.
-_ENTERPRISE_VENDORS = {
-    "9": "Cisco", "11": "HP", "23": "Novell", "42": "Oracle", "43": "3Com",
-    "171": "D-Link", "207": "Allied Telesis", "232": "HP", "253": "Xerox",
-    "311": "Microsoft", "318": "APC", "343": "Intel", "367": "Ricoh",
-    "641": "Lexmark", "674": "Dell", "789": "NetApp", "1248": "Epson",
-    "1588": "Brocade", "1602": "Canon", "1991": "Foundry", "2011": "Huawei",
-    "2021": "Linux", "2435": "Brother", "2636": "Juniper", "3224": "NetScreen",
-    "4526": "Netgear", "5951": "NetScaler", "6027": "Dell", "6486": "Alcatel",
-    "6876": "VMware", "8072": "Linux", "9694": "Zyxel", "10002": "Ubiquiti",
-    "12356": "Fortinet", "14988": "MikroTik", "25506": "H3C",
-    "25977": "Kyocera", "30065": "Arista", "41112": "Ubiquiti",
-}
-
-# ENTITY-MIB. entPhysicalModelName on the chassis row is the vendor's own
-# model string -- the only generic source of a model there is, and the only
-# one that does not involve guessing at sysDescr's free text.
-ENT_MODEL_OID = "1.3.6.1.2.1.47.1.1.1.1.13"
-# Printers put their model in hrDeviceDescr instead; the Printer MIB's
-# presence is what distinguishes a printer from a host that happens to have
-# a print driver installed. The probe walks the MIB's root rather than a
-# named object inside it -- the LaserJet on this estate does not implement
-# prtGeneralConfigChanges, so testing for that would have missed it.
-HR_DEVICE_DESCR_OID = "1.3.6.1.2.1.25.3.2.1.3"
-
-# Host Resources software tables. Both are large enough on a general-purpose
-# server that how they are walked decides whether they can be read at all:
-# hrSWRunTable had 1481 rows on the first Ubuntu host to be polled.
-HR_SW_RUN_NAME_OID = "1.3.6.1.2.1.25.4.2.1.2"
-HR_SW_RUN_STATUS_OID = "1.3.6.1.2.1.25.4.2.1.7"
-HR_SW_PERF_CPU_OID = "1.3.6.1.2.1.25.5.1.1.1"
-HR_SW_PERF_MEM_OID = "1.3.6.1.2.1.25.5.1.1.2"
-HR_SW_INSTALLED_OID = "1.3.6.1.2.1.25.6.3.1.2"
-PRINTER_MIB_OID = "1.3.6.1.2.1.43"
-
-# ── Interface table (IF-MIB) ──────────────────────────────────────────────
-#
-# Two columns exist for most of what we want, because the originals were
-# defined when a fast link was 10 Mbit/s:
-#
-#   ifDescr  vs ifName       a FortiGate answers ifDescr with empty strings
-#                            for all 30 of its interfaces and puts the real
-#                            names (wan1, dmz, internal1) in ifName.
-#   ifSpeed  vs ifHighSpeed  ifSpeed is a 32-bit bit/s gauge and saturates
-#                            at 4.29 Gbit/s; ifHighSpeed reports Mbit/s.
-#   ifInOctets vs ifHCInOctets
-#                            the 32-bit counter holds 4.29 GB, which a
-#                            gigabit link fills in 34 seconds -- well inside
-#                            one poll cycle, so any rate derived from it is
-#                            a guess. The 64-bit column is the real source
-#                            for bandwidth and the 32-bit one is a fallback.
-#
-# None of the newer columns is universal: a Windows Server 2012 host here
-# answers ifName, ifHighSpeed and ifHCInOctets with a single null row, and
-# another host raises noSuchName for ifHCInOctets outright. Every one of
-# them is read through _snmp_walk_under and treated as optional.
-IF_DESCR_OID = "1.3.6.1.2.1.2.2.1.2"
-IF_OPER_STATUS_OID = "1.3.6.1.2.1.2.2.1.8"
-IF_IN_OID = "1.3.6.1.2.1.2.2.1.10"
-IF_OUT_OID = "1.3.6.1.2.1.2.2.1.16"
-IF_ERR_IN_OID = "1.3.6.1.2.1.2.2.1.14"
-IF_ERR_OUT_OID = "1.3.6.1.2.1.2.2.1.20"
-IF_SPEED_OID = "1.3.6.1.2.1.2.2.1.5"
-IF_NAME_OID = "1.3.6.1.2.1.31.1.1.1.1"
-IF_HIGH_SPEED_OID = "1.3.6.1.2.1.31.1.1.1.15"
-IF_HC_IN_OID = "1.3.6.1.2.1.31.1.1.1.6"
-IF_HC_OUT_OID = "1.3.6.1.2.1.31.1.1.1.10"
-
-
-
-def _vendor_from_sys_object_id(value: str | None) -> str | None:
-    """Map an sysObjectID under .1.3.6.1.4.1.<n> to a vendor name."""
-    if not value:
-        return None
-    m = re.search(r"1\.3\.6\.1\.4\.1\.(\d+)", value)
-    return _ENTERPRISE_VENDORS.get(m.group(1)) if m else None
-
-
-# Vendors whose presence, combined with a Printer-MIB answer, settles the
-# question. A Windows host with a print driver installed also has rows in
-# hrDeviceDescr mentioning printers, so the Printer MIB itself is the test.
-_PRINTER_VENDORS = {
-    "HP", "Brother", "Canon", "Epson", "Lexmark", "Ricoh", "Kyocera", "Xerox",
-}
-# Enterprises that only ever ship network infrastructure. sysServices then
-# separates a router from a switch.
-_NETWORK_VENDORS = {
-    "Cisco", "Juniper", "Arista", "MikroTik", "H3C", "Huawei", "Netgear",
-    "Zyxel", "Ubiquiti", "D-Link", "Foundry", "Brocade", "Alcatel",
-    "Allied Telesis", "NetScreen", "3Com",
-}
-
-
-def infer_device_type(vendor, os_info, sys_descr, sys_object_id, sys_services, is_printer):
-    """Best-effort role for a device nobody has classified yet.
-
-    Only ever called when device_type is NULL. An operator's choice is never
-    overwritten, and the function returns None rather than guessing when the
-    evidence does not support a call -- an unclassified device is better
-    than a confidently wrong one.
-
-    sysServices is the RFC 1213 bitmask: bit (L-1) set means the device
-    offers services at OSI layer L.
-    """
-    if fortinet.is_fortinet(sys_object_id):
-        return "firewall"
-    if is_printer or (vendor in _PRINTER_VENDORS and sys_descr
-                      and re.search(r"jet|printer|laser", sys_descr, re.I)):
-        return "printer"
-
-    text = f"{os_info or ''} {sys_descr or ''}"
-    if re.search(r"windows server|server \d{4}", text, re.I):
-        return "server"
-    if re.search(r"\bwindows\b", text, re.I):
-        return "pc"
-    if re.search(r"linux|ubuntu|debian|centos|red hat|freebsd|unix", text, re.I):
-        # Everything here is a service host rather than someone's desktop;
-        # a Linux workstation would need evidence we do not have.
-        return "server"
-
-    if vendor in _NETWORK_VENDORS and sys_services is not None:
-        layer3 = bool(sys_services & 0b100)
-        return "router" if layer3 else "switch"
-    return None
-
-
-async def _snmp_str(snmp, oid: str) -> str | None:
-    """GET a single OID and return it as text, or None if absent/empty."""
-    try:
-        r = await snmp.get(oid)
-    except Exception:
-        return None
-    if not r or r[0].value is None:
-        return None
-    val = r[0].value
-    if isinstance(val, bytes):
-        val = val.decode("utf-8", errors="replace")
-    val = str(val).replace(chr(0), "").strip()
-    return val or None
+from app.collection.snmp_helpers import *  # noqa: F401,F403  (moved there; see that module)
+from app.collection.snmp_helpers import (  # noqa: F401  underscore names are not exported by *
+    _ENTERPRISE_VENDORS, _NETWORK_VENDORS, _PRINTER_VENDORS, _by_index, _fval, _m,
+    _rows_under, _sanitize, _snmp_bulk_walk, _snmp_bulk_walk_under, _snmp_get,
+    _snmp_str, _snmp_walk, _snmp_walk_pairs, _snmp_walk_under, _val,
+    _vendor_from_sys_object_id,
+)
 
 _fail_counts: dict[int, int] = {}
 FAIL_THRESHOLD = 3
@@ -316,131 +156,6 @@ async def ping_host(ip: str, timeout: int = 1) -> bool:
 
 # ── SNMP helpers ──
 
-async def _snmp_get(snmp, oid: str) -> float | None:
-    try:
-        result = await snmp.get(oid)
-        if result and result[0].value is not None:
-            return float(result[0].value)
-    except Exception:
-        pass
-    return None
-
-
-async def _snmp_walk(snmp, oid_prefix: str) -> list:
-    try:
-        return await snmp.walk(oid_prefix)
-    except Exception:
-        return []
-
-
-async def _snmp_walk_under(snmp, oid_prefix: str) -> list:
-    """Walk, keeping only rows that are genuinely inside the subtree.
-
-    A GETNEXT walk of an OID the agent does not implement does not come back
-    empty. It comes back with one row, at the requested OID, carrying a null
-    value -- the endOfMibView marker. `_snmp_walk` passes that straight
-    through, so "did this walk return anything?" is not a test of whether the
-    MIB exists: probing the Printer MIB that way reported every Linux server
-    in the estate as a printer.
-
-    Two conditions, because either alone is insufficient: the row has to be
-    inside the subtree (a walk can also run on past the end of it) and it has
-    to carry a value. Anywhere the answer drives a decision rather than being
-    zipped by index, use this instead of `_snmp_walk`.
-    """
-    return _rows_under(oid_prefix, await _snmp_walk(snmp, oid_prefix))
-
-
-def _rows_under(oid_prefix: str, rows: list) -> list:
-    """Keep only value-bearing rows genuinely inside the subtree.
-
-    Two conditions, because either alone is insufficient: the row has to be
-    inside the subtree (a walk can also run on past the end of it) and it has
-    to carry a value (an unimplemented subtree answers with one null row at
-    the requested OID).
-    """
-    prefix = oid_prefix.lstrip(".")
-    out = []
-    for r in rows:
-        if r.value is None:
-            continue
-        oid = str(r.oid).lstrip(".")
-        if oid == prefix or oid.startswith(prefix + "."):
-            out.append(r)
-    return out
-
-
-async def _snmp_bulk_walk(snmp, oid_prefix: str) -> list:
-    """Walk a subtree with GETBULK, falling back to GETNEXT.
-
-    GETNEXT costs one round trip per row. That is survivable on a 60-row
-    interface table and not survivable on the Host Resources software ones:
-    on a server with 1481 entries in hrSWRunTable, no single column ever
-    finished inside the request timeout, so `_snmp_walk` returned [] every
-    cycle and the Processes and Software tabs were indistinguishable from an
-    agent that does not implement the MIB. The same three subtrees over
-    GETBULK answered 1481, 1481 and 853 rows in 3.4s, 3.3s and 2.2s.
-
-    SNMPv1 has no GETBULK, so a failure falls back rather than giving up.
-    """
-    try:
-        return await snmp.bulk_walk(oid_prefix)
-    except Exception:
-        return await _snmp_walk(snmp, oid_prefix)
-
-
-async def _snmp_bulk_walk_under(snmp, oid_prefix: str) -> list:
-    """`_snmp_walk_under`'s filtering over a GETBULK walk."""
-    return _rows_under(oid_prefix, await _snmp_bulk_walk(snmp, oid_prefix))
-
-
-async def _snmp_walk_pairs(snmp, oid_prefix: str) -> list[tuple]:
-    """Walk, returning (varbind, decoded-string) so callers keep the index."""
-    return [(r, _val(r)) for r in await _snmp_walk_under(snmp, oid_prefix)]
-
-
-def _sanitize(s: str) -> str:
-    """Strip null bytes and other characters PostgreSQL/JSONB can't store."""
-    return s.replace(chr(0), "") if s else s
-
-
-def _val(r):
-    v = r.value
-    if v is None:
-        return None
-    raw = v.decode("utf-8", errors="replace") if isinstance(v, bytes) else str(v)
-    return _sanitize(raw)
-
-
-def _fval(r):
-    try:
-        return float(r.value) if r.value is not None else None
-    except (ValueError, TypeError):
-        return None
-
-
-def _by_index(rows) -> dict:
-    """Index a table walk by its final OID component.
-
-    Every column of the IF-MIB tables is keyed by ifIndex, and the Host
-    Resources software columns by hrSWRunIndex; either way that key is the
-    last element of each returned OID. Pairing columns on it rather than on
-    their position in the walk is what makes a partially-implemented or
-    shifting table safe to read: a column the agent does not answer simply
-    contributes no entries instead of shifting every later row by one.
-    """
-    out = {}
-    for r in rows:
-        if r.value is None:
-            continue
-        out[str(r.oid).rstrip(".").rsplit(".", 1)[-1]] = r
-    return out
-
-
-def _m(now, device_id, name, value, labels=None):
-    lbl = {k: (_sanitize(v) if isinstance(v, str) else v) for k, v in (labels or {}).items()}
-    lh = hashlib.md5(json.dumps(lbl, sort_keys=True).encode()).hexdigest()[:16] if lbl else ""
-    return {"timestamp": now, "device_id": device_id, "metric_name": name, "metric_value": value, "labels": lbl, "label_hash": lh}
 
 
 # ── Main device poll ──
@@ -711,6 +426,14 @@ OPERATORS = {
 
 
 async def evaluate_alerts(metrics: list[dict], device_map: dict, redis_client: aioredis.Redis):
+    """The legacy alert rules (ALARM_ENGINE=legacy), raised through K1.
+
+    Same behaviour as before 2.0: device-level series only, one alarm per
+    (device, rule), raised at the first breach and cleared at the first
+    non-breach. Only the transitions are reported, so `count` stays 1.
+    """
+    from app.alarms.contract import AlarmEvent, Severity, clear_alarm, raise_alarm
+
     if not metrics:
         return
 
@@ -730,51 +453,60 @@ async def evaluate_alerts(metrics: list[dict], device_map: dict, redis_client: a
     now = datetime.now(timezone.utc)
 
     async with AsyncSessionLocal() as session:
-        for rule in rules:
-            op_fn = OPERATORS.get(rule.operator)
-            if not op_fn:
+        open_keys = set((await session.execute(
+            select(ActiveAlert.dedup_key).where(ActiveAlert.source == "rule",
+                                                ActiveAlert.resolved_at.is_(None))
+        )).scalars().all())
+
+    for rule in rules:
+        op_fn = OPERATORS.get(rule.operator)
+        if not op_fn:
+            continue
+        for (dev_id, metric_name), value in latest.items():
+            if metric_name != rule.metric_name:
                 continue
-            for (dev_id, metric_name), value in latest.items():
-                if metric_name != rule.metric_name:
-                    continue
-                violated = op_fn(value, rule.threshold)
-                existing = await session.execute(
-                    select(ActiveAlert).where(
-                        ActiveAlert.device_id == dev_id,
-                        ActiveAlert.alert_rule_id == rule.id,
-                        ActiveAlert.resolved_at.is_(None),
-                    )
-                )
-                open_alerts = existing.scalars().all()
-                if len(open_alerts) > 1:
-                    log.warning(
-                        f"  {len(open_alerts)} duplicate open alerts found for device={dev_id} "
-                        f"rule={rule.id} -- using the most recent, leaving the rest as-is"
-                    )
-                alert = max(open_alerts, key=lambda a: a.triggered_at) if open_alerts else None
-                if violated and not alert:
-                    dev, _ = device_map.get(dev_id, (None, ""))
-                    ip = dev.ip_address if dev else "unknown"
-                    new_alert = ActiveAlert(
-                        device_id=dev_id, alert_rule_id=rule.id,
-                        message=f"{metric_name} {rule.operator} {rule.threshold} (current: {value:.1f}) on {ip}",
-                        severity=rule.severity, triggered_at=now,
-                    )
-                    session.add(new_alert)
-                    await session.flush()
-                    log.warning(f"  ALERT [{rule.severity}] {new_alert.message}")
-                    try:
-                        await redis_client.publish("nms_realtime", json.dumps({
-                            "type": "alert", "alert_id": new_alert.id, "device_id": dev_id,
-                            "ip_address": ip, "severity": rule.severity,
-                            "message": new_alert.message, "triggered_at": now.isoformat(), "source": "poller",
-                        }))
-                    except Exception:
-                        pass
-                elif not violated and alert:
-                    alert.resolved_at = now
-                    log.info(f"  RESOLVED alert #{alert.id} for device {dev_id}")
-        await session.commit()
+            violated = op_fn(value, rule.threshold)
+            dev, _ = device_map.get(dev_id, (None, ""))
+            ip = dev.ip_address if dev else "unknown"
+            event = AlarmEvent(
+                source="rule", device_id=dev_id, severity=Severity.parse(rule.severity, Severity.WARNING),
+                message=f"{metric_name} {rule.operator} {rule.threshold} (current: {value:.1f}) on {ip}",
+                at=now, rule_ref=f"alert_rule:{rule.id}", metric_name=metric_name, value=value,
+            )
+            if violated and event.dedup_key not in open_keys:
+                await raise_alarm(event, redis=redis_client)
+            elif not violated and event.dedup_key in open_keys:
+                await clear_alarm(event.dedup_key, now, redis=redis_client)
+                log.info(f"  RESOLVED {event.dedup_key}")
+
+
+# Which alarm engine evaluates poll results. "v2" is the threshold engine
+# (app/alarms/threshold_eval.py): profiles, per-object bindings,
+# hysteresis. "legacy" is evaluate_alerts() above over the old alert_rules,
+# kept so a deployment can fall back by changing one environment variable.
+# Under v2 the alert_rules rows have been migrated and are never evaluated,
+# so nothing is raised twice.
+ALARM_ENGINE = os.environ.get("ALARM_ENGINE", "v2").strip().lower()
+_evaluator = None
+
+
+def alarm_evaluator():
+    global _evaluator
+    if ALARM_ENGINE == "legacy":
+        return evaluate_alerts
+    if _evaluator is None:
+        from app.alarms.threshold_eval import ThresholdEvaluator
+        _evaluator = ThresholdEvaluator()
+    return _evaluator
+
+
+async def sweep_alarms(redis_client) -> None:
+    """Promote held raises, finish held clears, end quiet floods, release
+    correlated alarms whose parent is back (Task 2.1)."""
+    from app.alarms.pipeline import get_pipeline
+    stats = await get_pipeline().sweep(redis_client)
+    if any(stats.values()):
+        log.info(f"  Alarm sweep: {stats}")
 
 
 # ── Main poll cycle ──
@@ -915,6 +647,11 @@ async def run_poll_cycle(redis_client: aioredis.Redis):
                 except Exception as e:
                     log.warning(f"  Metrics insert failed for device {dev_id}: {e!r}")
         log.info(f"  Stored {stored} metric samples")
+        # Interface up/down history for link SLAs (Task 3.3).
+        try:
+            await _LEGACY_IFACE_TRACKER.observe(all_metrics)
+        except Exception as e:
+            log.warning(f"  Interface state tracking failed: {e!r}")
 
     # Update device statuses + auto-fingerprint devices missing metadata
     async with AsyncSessionLocal() as session:
@@ -1067,9 +804,12 @@ async def run_poll_cycle(redis_client: aioredis.Redis):
                         # Vendor facts replace rather than merge: a key that
                         # has stopped being reported should disappear, not
                         # linger as a stale reading.
+                        # ...except the custom-field namespace (Task 6.1).
+                        from app.core.custom_fields import merge_vendor_attrs
                         attrs = extras.get("attributes") or {}
-                        if attrs and attrs != (dev.attributes or {}):
-                            dev.attributes = attrs
+                        merged = merge_vendor_attrs(dev.attributes, attrs)
+                        if attrs and merged != (dev.attributes or {}):
+                            dev.attributes = merged
                             fp_changed = True
                 except Exception as e:
                     # Previously a bare pass, so a fingerprint that failed every
@@ -1120,7 +860,7 @@ async def run_poll_cycle(redis_client: aioredis.Redis):
         await session.commit()
 
     try:
-        await evaluate_alerts(all_metrics, device_map, redis_client)
+        await alarm_evaluator()(all_metrics, device_map, redis_client)
     except Exception as e:
         log.error(f"  Alert evaluation error: {e}")
 
@@ -1203,6 +943,19 @@ async def _run_retention_cleanup():
         )
 
 
+async def _run_orphan_metric_sweep():
+    """Remove samples of deleted devices that the API's purge did not finish.
+
+    The API purges a device's history right after deleting it; this catches
+    a purge cut short by a restart, and samples written by a poll cycle that
+    was already running when its device was deleted. Bounded like retention,
+    so it never stalls polling; whatever is left goes next pass.
+    """
+    deleted = await purge_orphan_metrics(max_batches=RETENTION_MAX_BATCHES_PER_PASS)
+    if deleted:
+        log.info(f"  Removed {deleted} metric samples of deleted devices")
+
+
 async def main(interval: int):
     global _cleanup_counter
     acquire_singleton_lock()
@@ -1214,6 +967,10 @@ async def main(interval: int):
         log.info("Redis connected")
     except Exception as e:
         log.warning(f"Redis unavailable ({e})")
+
+    if SCHEDULER_MODE == "v2":
+        await _run_scheduler(redis_client, interval)
+        return
 
     while True:
         try:
@@ -1228,8 +985,102 @@ async def main(interval: int):
                 await _run_retention_cleanup()
             except Exception as e:
                 log.warning(f"Retention cleanup failed: {e}")
+            try:
+                await _run_orphan_metric_sweep()
+            except Exception as e:
+                log.warning(f"Orphan metric sweep failed: {e}")
 
         await asyncio.sleep(interval)
+
+
+# Which loop runs. "v2" is the per-object scheduler (app/collection), which
+# polls each component of each device on its own interval and honours
+# polling policies and profiles. "legacy" is the loop above, kept unchanged
+# so a deployment can fall back by changing one environment variable.
+SCHEDULER_MODE = os.environ.get("POLLER_SCHEDULER", "v2").strip().lower()
+HEARTBEAT_SECONDS = 30
+HOUSEKEEPING_SECONDS = 600
+REMOTE_DRAIN_SECONDS = 2
+POLICY_SWEEP_SECONDS = 3600
+ALARM_SWEEP_SECONDS = 5
+LINK_CHECK_SECONDS = 30
+
+from app.sla.interface_state import InterfaceStateTracker  # noqa: E402
+
+_LEGACY_IFACE_TRACKER = InterfaceStateTracker()
+MAINTENANCE_TOPUP_SECONDS = 3600
+
+
+async def check_link_groups(redis_client) -> None:
+    from app.sla.links import reconcile_all_down
+    try:
+        await reconcile_all_down(redis_client)
+    except Exception as e:
+        log.error(f"Link group check failed: {e!r}")
+
+
+async def top_up_maintenance() -> None:
+    from app.maintenance import service as maint
+    try:
+        async with AsyncSessionLocal() as session:
+            added = await maint.top_up(session)
+            await session.commit()
+        if added:
+            await maint.changed()
+            log.info(f"Maintenance: {added} occurrence(s) added to the calendar")
+    except Exception as e:
+        log.error(f"Maintenance top-up failed: {e!r}")
+
+
+async def _run_scheduler(redis_client, interval: int) -> None:
+    # The --interval argument means what it always did: the built-in
+    # default for everything without a policy of its own.
+    os.environ["POLL_INTERVAL_SECONDS"] = str(interval)
+    import app.collection.core  # noqa: F401  registers the collectors
+    from app.collection.scheduler import Scheduler, sweep_orphan_policies
+
+    from app.pollers import ingest as remote_ingest
+    from app.pollers.health import CHECK_SECONDS, Watcher
+
+    log.info("Using the per-object polling scheduler (POLLER_SCHEDULER=v2)")
+    log.info(f"Alarm engine: {ALARM_ENGINE}")
+    # Phase 10: devices owned by a remote poller or OT edge are left out of
+    # the central plan (unless their poller has failed over to central), and
+    # their results arrive through the collect_batches inbox instead.
+    watcher = Watcher()
+
+    async def drain_remote() -> None:
+        while await remote_ingest.drain(scheduler):
+            pass
+
+    scheduler = Scheduler(
+        redis_client,
+        alert_evaluator=alarm_evaluator(),
+        availability_alarms=True,
+        loader=watcher.load_snapshot,
+        housekeeping=[
+            (REMOTE_DRAIN_SECONDS, drain_remote),
+            (CHECK_SECONDS, watcher.check),
+            (HOUSEKEEPING_SECONDS, remote_ingest.prune),
+            (ALARM_SWEEP_SECONDS, lambda: sweep_alarms(redis_client)),
+            # The observation window is extended on a timer of its own now:
+            # with jobs on different intervals there is no "cycle" left to
+            # hang it on, and availability treats a run silent for
+            # STALE_RUN_SECONDS (180) as stopped.
+            (HEARTBEAT_SECONDS, touch_observation_window),
+            # Raw retention belongs to rollup_worker.py now: it drops whole
+            # day partitions, and never before the 5-minute tier has
+            # summarised them. Deleting here too would race it.
+            (HOUSEKEEPING_SECONDS, _run_orphan_metric_sweep),
+            (POLICY_SWEEP_SECONDS, sweep_orphan_policies),
+            # "All links down" for primary/secondary link groups (Task 3.3).
+            (LINK_CHECK_SECONDS, lambda: check_link_groups(redis_client)),
+            # Maintenance occurrences coming inside the horizon (Task 3.1).
+            (MAINTENANCE_TOPUP_SECONDS, top_up_maintenance),
+        ],
+    )
+    watcher.scheduler = scheduler
+    await scheduler.run()
 
 
 if __name__ == "__main__":

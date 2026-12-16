@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Sidebar from './Sidebar'
 import BrandFooter from './BrandFooter'
+import NotificationCenter from '../notifications/NotificationCenter'
 
 const PIN_KEY = 'nms_sidebar_pinned'
 
@@ -68,6 +69,8 @@ export default function MainLayout({ children }) {
         </div>
         <BrandFooter variant="shell" />
       </main>
+      {/* Pop-up and audio alerts for this user (Task 5.1). */}
+      <NotificationCenter />
     </div>
   )
 }

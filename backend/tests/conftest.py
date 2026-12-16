@@ -92,16 +92,66 @@ def clean(run):
             # compliance_findings before compliance_waivers: the foreign
             # key between them is RESTRICT, which is the point -- a waiver
             # cannot be deleted while a finding cites it.
+            tables: list[str] = []
             for table in ("compliance_findings", "compliance_runs",
                           "compliance_waivers",
+                          "polling_policies", "polling_profile_windows",
+                          "polling_profiles",
+                          "maintenance_occurrences", "maintenance_windows",
+                          "sla_status", "sla_performance_targets", "sla_definitions",
+                          "link_group_members", "link_groups", "interface_state_changes",
+                          "device_state_changes", "poller_runs",
+                          "rule_states", "rules", "metric_baselines", "baseline_profiles",
+                          "events", "classification_rules", "event_sources",
+                          "notification_inbox", "notification_log",
+                          "notification_policies", "notification_channels",
+                          "notification_preferences", "syslog_saved_filters",
+                          "alarm_activity", "stakeholder_rules", "assignment_rules",
+                          "team_members", "teams", "deadline_policies",
+                          "threshold_bindings", "threshold_levels",
+                          "threshold_profiles", "suppression_rules", "alarm_settings",
                           "device_credentials", "active_alerts", "alert_rules",
                           "installed_software", "metrics",
+                          "metric_rollups_5m", "metric_rollups_1h",
+                          "metric_rollups_1d", "metric_rollup_state",
+                          "topology_map_shapes", "map_assets",
                           "topology_map_edges", "topology_map_nodes",
                           "topology_maps", "topology_links",
+                          "device_services", "mac_forwarding_entries", "subnets",
+                          "custom_field_definitions", "site_links", "sites",
+                          "topology_settings",
+                          "report_deliveries", "report_schedules", "delivery_targets",
+                          "ot_stream_gaps", "collect_batches", "poller_assignments",
+                          "poller_nodes",
+                          "kpi_definitions", "dashboard_widgets", "dashboards",
+                          "virt_vms", "virt_hosts", "virt_clusters", "virt_connections",
+                          "lifecycle_records", "hardware_components", "cbqos_objects",
+                          "qos_probes",
                           "devices", "credentials", "users"):
-                await conn.execute(text(f"TRUNCATE {table} CASCADE"))
+                tables.append(table)
+            # One statement: TRUNCATE commits each table's files separately,
+            # and ninety of them one at a time made every test pay seconds.
+            await conn.execute(text(f"TRUNCATE {', '.join(tables)} CASCADE"))
+            # The topology settings singleton the Phase 6 migration seeds.
+            await conn.execute(text("INSERT INTO topology_settings (id) VALUES (1)"))
+            # The default deadline policies the migration seeds (Task 4.4).
+            from app.alarms.workflow import DEFAULT_DEADLINES
+            for (sev, imp), (resp, res) in DEFAULT_DEADLINES.items():
+                await conn.execute(text(
+                    "INSERT INTO deadline_policies (severity, impact, response_minutes, "
+                    "resolution_minutes) VALUES (:s, :i, :a, :b)"),
+                    {"s": sev, "i": imp, "a": resp, "b": res})
 
     run(_wipe())
+    # The alarm pipeline caches settings and rules per process, and keeps
+    # holds and flood counters in memory when there is no Redis: a fresh
+    # one per test.
+    from app.alarms.pipeline import set_pipeline
+    set_pipeline(None)
+    # Maintenance windows (K3) are cached per process; never the host's Redis.
+    from app.maintenance import service as maint
+    maint.CACHE = maint.Cache()
+    maint.CACHE._redis = False
     yield
 
 

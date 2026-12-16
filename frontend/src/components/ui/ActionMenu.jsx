@@ -9,9 +9,14 @@ import { MoreVertical } from 'lucide-react'
  * clipped by a table's scroll container. Primary actions stay visible in the
  * row; only secondary ones belong in here.
  *
- * @param {Array<{label,icon,onSelect,danger,disabled,separatorBefore}>} items
+ * @param {Array<{key,label,icon,onSelect,danger,disabled,separatorBefore,hint,active}>} items
+ *   hint: a short value shown on the right (a count); active: marks the current choice.
+ * @param trigger  optional content for the button in place of the ⋮ icon,
+ *   with triggerClassName / triggerProps for its styling (e.g. a tab).
  */
-export default function ActionMenu({ items = [], label = 'More actions', align = 'right' }) {
+export default function ActionMenu({
+  items = [], label = 'More actions', align = 'right', trigger, triggerClassName, triggerProps,
+}) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
   const triggerRef = useRef(null)
@@ -55,14 +60,15 @@ export default function ActionMenu({ items = [], label = 'More actions', align =
       <button
         ref={triggerRef}
         type="button"
-        className="ui-icon-btn ui-icon-btn-sm"
+        className={trigger ? triggerClassName : 'ui-icon-btn ui-icon-btn-sm'}
+        {...triggerProps}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         title={label}
         onClick={(e) => { e.stopPropagation(); setOpen((o) => !o) }}
       >
-        <MoreVertical size={15} />
+        {trigger ?? <MoreVertical size={15} />}
       </button>
 
       {open && pos && createPortal(
@@ -80,17 +86,19 @@ export default function ActionMenu({ items = [], label = 'More actions', align =
           }}
         >
           {items.map((item, i) => (
-            <div key={item.label ?? i}>
+            <div key={item.key ?? item.label ?? i}>
               {item.separatorBefore && <div className="ui-menu-sep" role="separator" />}
               <button
                 type="button"
                 role="menuitem"
-                className={`ui-menu-item ${item.danger ? 'is-danger' : ''}`}
+                className={`ui-menu-item ${item.danger ? 'is-danger' : ''} ${item.active ? 'is-active' : ''}`}
+                aria-current={item.active ? 'true' : undefined}
                 disabled={item.disabled}
                 onClick={() => { setOpen(false); item.onSelect?.() }}
               >
                 {item.icon && <item.icon size={14} aria-hidden="true" />}
                 {item.label}
+                {item.hint != null && <span className="ui-menu-hint">{item.hint}</span>}
               </button>
             </div>
           ))}

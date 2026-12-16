@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
-import { FileUp, Layers, Network, Plus, Users } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Plus } from 'lucide-react'
 import api from '../api'
-import { Button, EmptyState, ErrorState, PageHeader, Tabs, friendlyError } from '../components/ui'
+import { Button, ErrorState, PageHeader, friendlyError } from '../components/ui'
 import NewGroupDialog from '../components/subnets/NewGroupDialog'
-import ImportGroupsDialog from '../components/subnets/ImportGroupsDialog'
-import { groupSummary } from '../components/subnets/groupText'
 import GroupPanel from '../components/subnets/GroupPanel'
-import AccountsTab from '../components/subnets/AccountsTab'
+import { groupSummary } from '../components/subnets/groupText'
 
 /**
  * Groups: gather subnets, ranges, addresses and devices under one name, divide
@@ -14,13 +13,20 @@ import AccountsTab from '../components/subnets/AccountsTab'
  * administrators.
  */
 export default function SubnetGroups() {
-  const [tab, setTab] = useState('groups')
+  const { groupId } = useParams()
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
   const [groups, setGroups] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [selected, setSelected] = useState(null)
   const [creating, setCreating] = useState(false)
-  const [importing, setImporting] = useState(false)
+
+  // A card opens its own page. The old ?group= link still resolves too.
+  const selected = Number(groupId || searchParams.get('group')) || null
+  const current = useMemo(
+    () => groups.find((g) => g.id === selected) || null,
+    [groups, selected],
+  )
 
   const load = useCallback(async () => {
     try {
@@ -34,98 +40,68 @@ export default function SubnetGroups() {
     }
   }, [])
 
-  // Fetch on mount. `load` sets state only after awaiting, so there is no
-  // cascading render here; the rule cannot see past the call.
+  // Fetch on mount. `load` sets state only after awaiting.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { load() }, [load])
 
   const onCreated = async (group) => {
     setCreating(false)
     await load()
-    setSelected(group.id)
+    navigate(`/groups/${group.id}`)
   }
 
   const onDeleted = async () => {
-    setSelected(null)
     await load()
+    navigate('/groups')
   }
 
   return (
     <div className="anim-fade-up">
       <PageHeader
-        title="Groups"
-        subtitle="Organise devices by subnet, IP range or device, and control who can access each group"
-        actions={tab === 'groups' && (
-          <>
-            <Button icon={FileUp} onClick={() => setImporting(true)}>Import CSV</Button>
-            <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>New group</Button>
-          </>
-        )}
+        title={selected ? (current?.name || 'Group') : 'Groups'}
+        subtitle={selected && current
+          ? `${groupSummary(current, 4)}${current.description ? `. ${current.description}` : ''}`
+          : 'Organise devices by subnet, IP range or device, and control who can access each group'}
+        actions={selected ? (
+          <Button icon={ArrowLeft} onClick={() => navigate('/groups')}>All groups</Button>
+        ) : undefined}
       />
 
-      <Tabs
-        ariaLabel="Group sections"
-        value={tab}
-        onChange={setTab}
-        className="mb-4"
-        items={[
-          { key: 'groups', label: 'Groups', icon: Layers, count: groups.length },
-          { key: 'accounts', label: 'Accounts', icon: Users },
-        ]}
-      />
-
-      {tab === 'accounts' ? <AccountsTab /> : error ? (
+      {error ? (
         <ErrorState title="Unable to load groups" description={error} onRetry={load} />
-      ) : !loading && groups.length === 0 ? (
-        <div className="card-glass">
-          <EmptyState
-            icon={Layers}
-            title="No groups yet"
-            description="Create a group from a subnet, a range of IPs or specific devices, and control who can access it."
-            action={<Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>New group</Button>}
-          />
-        </div>
+      ) : selected ? (
+        <GroupPanel key={selected} groupId={selected} onChanged={load} onDeleted={onDeleted} />
       ) : (
-        <div className="subnet-layout">
-          <nav className="subnet-list" aria-label="Groups">
-            {loading && <p className="ui-meta px-2 py-3">Loading…</p>}
-            {groups.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                className="subnet-list-item"
-                aria-current={selected === g.id ? 'true' : undefined}
-                onClick={() => setSelected(g.id)}
-              >
-                <span className="subnet-list-name">{g.name}</span>
-                <span className="subnet-list-cidr ui-num truncate" title={groupSummary(g, 20)}>{groupSummary(g)}</span>
-                <span className="ui-meta">
-                  {g.device_count} device{g.device_count === 1 ? '' : 's'}
-                  {g.branches.length > 0 && `, ${g.branches.length} branch${g.branches.length === 1 ? '' : 'es'}`}
-                  {`, ${g.user_count} account${g.user_count === 1 ? '' : 's'}`}
-                </span>
-              </button>
-            ))}
-          </nav>
-
-          <div className="subnet-main">
-            {selected ? (
-              <GroupPanel key={selected} groupId={selected} onChanged={load} onDeleted={onDeleted} />
-            ) : !loading && (
-              <div className="card-glass">
-                <EmptyState
-                  icon={Network}
-                  title="Select a group"
-                  description="Choose a group on the left to manage its devices, branches and access."
-                />
-              </div>
-            )}
-          </div>
-        </div>
+        <nav className="subnet-list" aria-label="Groups">
+          {loading && <p className="ui-meta px-2 py-3">Loading…</p>}
+          {groups.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className="subnet-list-item"
+              onClick={() => navigate(`/groups/${g.id}`)}
+            >
+              <span className="subnet-list-name">{g.name}</span>
+              <span className="subnet-card-counts">
+                <span><strong>{g.device_count.toLocaleString()}</strong> device{g.device_count === 1 ? '' : 's'}</span>
+                <span><strong>{g.branches.length.toLocaleString()}</strong> branch{g.branches.length === 1 ? '' : 'es'}</span>
+                <span><strong>{g.user_count.toLocaleString()}</strong> account{g.user_count === 1 ? '' : 's'}</span>
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className="subnet-list-item subnet-new-card"
+            onClick={() => setCreating(true)}
+          >
+            <Plus size={22} aria-hidden="true" />
+            <span className="subnet-list-name">New group</span>
+            <span className="ui-meta">Create a group from addresses or devices.</span>
+          </button>
+        </nav>
       )}
 
       {creating && <NewGroupDialog onClose={() => setCreating(false)} onCreated={onCreated} />}
-      {importing && <ImportGroupsDialog onClose={() => setImporting(false)} onImported={load} />}
     </div>
   )
 }

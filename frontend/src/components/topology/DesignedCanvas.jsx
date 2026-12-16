@@ -12,9 +12,22 @@ import { EmptyState, Button, ConfirmDialog, useToast, friendlyError } from '../u
 import DesignedNode from './DesignedNode'
 import DevicePicker from './DevicePicker'
 import SubnetDropModal from './SubnetDropModal'
+import DiagnosticsModal from './DiagnosticsModal'
+import ReachabilityMonitor from './ReachabilityMonitor'
+import NodeHoverCard from './NodeHoverCard'
+import SelectionBar from './SelectionBar'
 import DesignedPanel from './DesignedPanel'
 import MoreBar from './MoreBar'
+import ShapeNode from './designer/ShapeNode'
+import ShapeToolbar from './designer/ShapeToolbar'
+import ShapeEditor from './designer/ShapeEditor'
+import MapSwitcher from './designer/MapSwitcher'
+import { DesignerContext } from './designer/DesignerContext'
+import { DEFAULTS, isLine, revokeAssetUrls, shapeBody, toShapeNode } from './designer/shapes'
+import './designer/designer.css'
 import { INITIAL_VISIBLE, VISIBLE_STEP, useProgressiveGraph } from './visibility'
+import { deviceTypeLabel } from './deviceTypes'
+import { deviceName } from '../../utils/device'
 
 /**
  * The designed topology — a map the user builds by hand.
@@ -29,7 +42,9 @@ import { INITIAL_VISIBLE, VISIBLE_STEP, useProgressiveGraph } from './visibility
 
 // Module scope: a nodeTypes object rebuilt during render makes React Flow
 // remount every node on every keystroke.
-const nodeTypes = { designed: DesignedNode }
+const nodeTypes = { designed: DesignedNode, shape: ShapeNode }
+const MAP_KEY = 'nms_designed_map'
+const SHAPE_SAVE_DEBOUNCE = 500
 
 const ACCENT = '#FF6B2B'
 const EDGE_STYLE = {
@@ -49,6 +64,13 @@ const ROW = 116
 const CHILD_DROP = 196
 
 const POSITION_DEBOUNCE = 600
+
+/* Numeric order for IPv4 (10.0.0.9 before 10.0.0.10), so an arranged grid
+   reads in address order. Anything else sorts after, as given. */
+const ipSortKey = (ip) => {
+  const p = String(ip).split('.').map(Number)
+  return p.length === 4 && p.every((x) => Number.isInteger(x)) ? ((p[0] * 256 + p[1]) * 256 + p[2]) * 256 + p[3] : Infinity
+}
 
 const toNode = (n) => ({
   id: `n-${n.id}`,
@@ -74,6 +96,8 @@ function DesignedCanvasInner({ scopeIds }) {
   const { theme } = useTheme()
   const isDark = theme === 'dark'
   const canEdit = ['admin', 'operator', 'auditor'].includes(user?.role)
+  // A role is a property of the device itself, which only these can edit.
+  const canSetRole = ['admin', 'operator'].includes(user?.role)
   // Removes only its own devices when the account is limited to groups.
   const canClear = canEdit && (!user?.restricted || user?.role === 'auditor')
 
@@ -83,10 +107,39 @@ function DesignedCanvasInner({ scopeIds }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [selectedNode, setSelectedNode] = useState(null)
+  // { device, tool } while a ping / trace route window is open.
+  const [diagnostic, setDiagnostic] = useState(null)
+  // { nodeId, anchor } while the pointer rests on a device.
+  const [hover, setHover] = useState(null)
+  const hoverTimer = useRef(null)
+  // Active alerts per device, for the hover card. null when this account
+  // cannot read alerts; the card then simply has no alerts line.
+  const [alertsByDevice, setAlertsByDevice] = useState(null)
   const [selectedEdge, setSelectedEdge] = useState(null)
   const [subnetOpen, setSubnetOpen] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  // Multi-select: "Connect to…" waits for a click on the device they hang off.
+  const [picking, setPicking] = useState(false)
+  const [arrangeOnConnect, setArrangeOnConnect] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [confirmBulkRemove, setConfirmBulkRemove] = useState(false)
   const [roleSaving, setRoleSaving] = useState(false)
+
+  // ── Diagram builder (Task 7.1): several maps and free shapes ──────────────
+  // Shapes need edit rights on the whole shared canvas, not just some groups.
+  const canEditShapes = canEdit && !user?.restricted
+  const canDeleteMap = ['admin', 'operator'].includes(user?.role) && !user?.restricted
+  const [maps, setMaps] = useState([])
+  const [mapId, setMapId] = useState(null)
+  const [mapMeta, setMapMeta] = useState(null)
+  const [shapeNodes, setShapeNodes, onShapeNodesChange] = useNodesState([])
+  const [stencils, setStencils] = useState([])
+  const [tool, setTool] = useState(null)
+  const [selectedShapeId, setSelectedShapeId] = useState(null)
+  const mapIdRef = useRef(null)
+  const shapeDirtyRef = useRef(new Map())
+  const shapeTimerRef = useRef(null)
+  const shapeSaveTimers = useRef(new Map())
 
   // How much of the map is on screen, and the placements that are exempt from
   // that budget because the user just asked for them by name.
@@ -136,14 +189,28 @@ function DesignedCanvasInner({ scopeIds }) {
     [nodes],
   )
 
+  const mapParams = useMemo(() => (mapId ? { params: { map_id: mapId } } : {}), [mapId])
+
+  const loadMaps = useCallback(async (prefer) => {
+    const res = await api.get('/topology/maps')
+    setMaps(res.data)
+    const stored = Number(localStorage.getItem(MAP_KEY))
+    const pick = [prefer, stored].find((id) => id && res.data.some((m) => m.id === id))
+      || res.data[0]?.id || null
+    return pick
+  }, [])
+
   const load = useCallback(async () => {
+    if (!mapId) return
     try {
       const [mapRes, devRes] = await Promise.all([
-        api.get('/topology/map'),
+        api.get('/topology/map', { params: { map_id: mapId } }),
         api.get('/devices'),
       ])
       setNodes(mapRes.data.nodes.map(toNode))
       setEdges(mapRes.data.edges.map(toEdge))
+      setShapeNodes((mapRes.data.shapes || []).map(toShapeNode))
+      setMapMeta({ id: mapRes.data.id, name: mapRes.data.name, background: mapRes.data.background || {} })
       setDevices(devRes.data)
       setError(null)
     } catch (err) {
@@ -151,12 +218,87 @@ function DesignedCanvasInner({ scopeIds }) {
     } finally {
       setLoading(false)
     }
-  }, [setNodes, setEdges])
+  }, [mapId, setNodes, setEdges, setShapeNodes])
+
+  useEffect(() => {
+    let cancelled = false
+    // loadMaps sets state only after awaiting the request.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadMaps()
+      .then((id) => { if (!cancelled) setMapId(id) })
+      .catch((err) => {
+        if (cancelled) return
+        setError(friendlyError(err, 'Could not load your network maps'))
+        setLoading(false)
+      })
+    api.get('/topology/stencils').then((r) => { if (!cancelled) setStencils(r.data) }).catch(() => {})
+    return () => { cancelled = true; revokeAssetUrls() }
+  }, [loadMaps])
+
+  useEffect(() => {
+    mapIdRef.current = mapId
+    if (mapId) localStorage.setItem(MAP_KEY, String(mapId))
+  }, [mapId])
 
   // Fetch on mount. `load` sets state only after awaiting, so there is no
   // cascading render here; the rule cannot see past the call.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    let cancelled = false
+    const rank = { critical: 3, warning: 2, info: 1 }
+    const fetchAlerts = () => api.get('/alerts/active')
+      .then((res) => {
+        if (cancelled) return
+        const by = new Map()
+        for (const a of res.data) {
+          const sev = String(a.severity || '').toLowerCase()
+          const cur = by.get(a.device_id) || { count: 0, worst: 'info', latest: '', at: 0 }
+          cur.count += 1
+          if ((rank[sev] || 0) > (rank[cur.worst] || 0)) cur.worst = sev
+          const at = new Date(a.triggered_at).getTime()
+          if (at > cur.at) { cur.at = at; cur.latest = a.message }
+          by.set(a.device_id, cur)
+        }
+        setAlertsByDevice(by)
+      })
+      .catch(() => { if (!cancelled) setAlertsByDevice(null) })
+    fetchAlerts()
+    const t = setInterval(fetchAlerts, 60_000)
+    return () => { cancelled = true; clearInterval(t) }
+  }, [])
+
+  /* Hover card: a short delay before showing, so sweeping the pointer across
+     the map does not flash a card per node; hidden at once on leave, and
+     while dragging or panning, when it would trail behind. */
+  const HOVER_DELAY = 350
+  const onNodeMouseEnter = useCallback((event, node) => {
+    clearTimeout(hoverTimer.current)
+    const el = event.currentTarget instanceof Element
+      ? event.currentTarget.closest('.react-flow__node') || event.currentTarget
+      : null
+    hoverTimer.current = setTimeout(() => {
+      if (!el || !el.isConnected) return
+      const shape = el.querySelector('.tmap-shape-wrap') || el
+      setHover({ nodeId: node.id, anchor: shape.getBoundingClientRect() })
+    }, HOVER_DELAY)
+  }, [])
+  const hideHover = useCallback(() => {
+    clearTimeout(hoverTimer.current)
+    setHover(null)
+  }, [])
+  useEffect(() => () => clearTimeout(hoverTimer.current), [])
+
+  const linkCounts = useMemo(() => {
+    const m = new Map()
+    for (const e of edges) {
+      m.set(e.source, (m.get(e.source) || 0) + 1)
+      m.set(e.target, (m.get(e.target) || 0) + 1)
+    }
+    return m
+  }, [edges])
+  const hoverNode = hover ? nodes.find((n) => n.id === hover.nodeId) : null
 
   // ── Position persistence ──────────────────────────────────────────────────
   const flushPositions = useCallback(async () => {
@@ -165,7 +307,7 @@ function DesignedCanvasInner({ scopeIds }) {
     const positions = [...pending.entries()].map(([id, p]) => ({ id, x: p.x, y: p.y }))
     dirtyRef.current = new Map()
     try {
-      await api.put('/topology/map/positions', { positions })
+      await api.put('/topology/map/positions', { positions }, { params: { map_id: mapIdRef.current } })
     } catch {
       // A lost position is cosmetic and self-corrects on the next drag; a
       // toast on every transient failure would be worse than the symptom.
@@ -177,12 +319,170 @@ function DesignedCanvasInner({ scopeIds }) {
     flushPositions()
   }, [flushPositions])
 
-  const onNodeDragStop = useCallback((_e, node) => {
+  /* React Flow hands over every node that moved: dragging one of several
+     selected devices moves the whole group, and all of them must be saved,
+     not only the one under the pointer. */
+  // ── Shapes ────────────────────────────────────────────────────────────────
+  const flushShapes = useCallback(async () => {
+    const pending = shapeDirtyRef.current
+    const id = mapIdRef.current
+    if (pending.size === 0 || !id) return
+    shapeDirtyRef.current = new Map()
+    try {
+      await api.put(`/topology/maps/${id}/shapes`, { shapes: [...pending.values()] })
+    } catch {
+      // Cosmetic, like a lost device position: the next move saves again.
+    }
+  }, [])
+
+  useEffect(() => () => {
+    if (shapeTimerRef.current) clearTimeout(shapeTimerRef.current)
+    flushShapes()
+  }, [flushShapes])
+
+  /** Replace a shape in place (keeping it selected) and queue its geometry. */
+  const putShapeGeometry = useCallback((shape) => {
+    setShapeNodes((ns) => ns.map((n) => (
+      n.data.shape.id === shape.id ? { ...toShapeNode(shape), selected: n.selected } : n
+    )))
+    shapeDirtyRef.current.set(shape.id, {
+      id: shape.id, x: shape.x, y: shape.y, w: shape.w, h: shape.h,
+      rotation: shape.rotation || 0, z: shape.z || 0, points: shape.points || null,
+    })
+    if (shapeTimerRef.current) clearTimeout(shapeTimerRef.current)
+    shapeTimerRef.current = setTimeout(flushShapes, SHAPE_SAVE_DEBOUNCE)
+  }, [setShapeNodes, flushShapes])
+
+  const shapeById = useCallback(
+    (id) => shapeNodes.find((n) => n.data.shape.id === id)?.data.shape,
+    [shapeNodes],
+  )
+
+  const onResizeEnd = useCallback((id, p) => {
+    const s = shapeById(id)
+    if (!s) return
+    putShapeGeometry({ ...s, x: p.x, y: p.y, w: p.width, h: p.height })
+  }, [shapeById, putShapeGeometry])
+
+  const onLinePoints = useCallback((id, points) => {
+    const s = shapeById(id)
+    if (!s) return
+    putShapeGeometry({ ...s, points, x: points[0][0], y: points[0][1] })
+  }, [shapeById, putShapeGeometry])
+
+  /** Style and text: applied at once, saved per shape after a pause. */
+  const updateShape = useCallback((shape) => {
+    setShapeNodes((ns) => ns.map((n) => (
+      n.data.shape.id === shape.id ? { ...toShapeNode(shape), selected: n.selected } : n
+    )))
+    const timers = shapeSaveTimers.current
+    clearTimeout(timers.get(shape.id))
+    timers.set(shape.id, setTimeout(async () => {
+      timers.delete(shape.id)
+      try {
+        await api.put(`/topology/maps/${shape.map_id}/shapes/${shape.id}`, shapeBody(shape))
+      } catch (err) {
+        toast.error('Could not save that shape', friendlyError(err, 'Please try again.'))
+      }
+    }, SHAPE_SAVE_DEBOUNCE))
+  }, [setShapeNodes, toast])
+
+  const deleteShape = useCallback(async (shape) => {
+    try {
+      await api.delete(`/topology/maps/${shape.map_id}/shapes/${shape.id}`)
+      setShapeNodes((ns) => ns.filter((n) => n.data.shape.id !== shape.id))
+      setSelectedShapeId(null)
+    } catch (err) {
+      toast.error('Could not delete that shape', friendlyError(err, 'Please try again.'))
+    }
+  }, [setShapeNodes, toast])
+
+  const placeShape = useCallback(async (event) => {
+    if (!tool || !mapId) return
+    const at = screenToFlowPosition({ x: event.clientX, y: event.clientY })
+    const def = DEFAULTS[tool.kind]
+    const w = tool.w || def.w
+    const h = tool.h || def.h
+    const x = Math.round(at.x - (isLine(tool.kind) ? 0 : w / 2))
+    const y = Math.round(at.y - (isLine(tool.kind) ? 0 : h / 2))
+    const body = {
+      kind: tool.kind, x, y, w, h, rotation: 0,
+      z: Math.max(0, ...shapeNodes.map((n) => n.data.shape.z || 0)) + 1,
+      text: def.text || null, style: def.style,
+      points: isLine(tool.kind) ? [[x, y], [x + w, y]] : null,
+      asset_id: tool.asset_id ?? null, stencil: tool.stencil || null,
+    }
+    setTool(null)
+    try {
+      const res = await api.post(`/topology/maps/${mapId}/shapes`, body)
+      setShapeNodes((ns) => [...ns.map((n) => (n.selected ? { ...n, selected: false } : n)),
+        { ...toShapeNode(res.data), selected: true }])
+      setSelectedShapeId(res.data.id)
+      setSelectedNode(null); setSelectedEdge(null)
+    } catch (err) {
+      toast.error('Could not add that shape', friendlyError(err, 'Please try again.'))
+    }
+  }, [tool, mapId, screenToFlowPosition, shapeNodes, setShapeNodes, toast])
+
+  const switchMap = useCallback(async (id) => {
+    if (id === mapId) return
+    if (timerRef.current) clearTimeout(timerRef.current)
+    if (shapeTimerRef.current) clearTimeout(shapeTimerRef.current)
+    await Promise.all([flushPositions(), flushShapes()])
+    setSelectedNode(null); setSelectedEdge(null); setSelectedShapeId(null); setTool(null)
+    setPinned(new Set()); setLimit(INITIAL_VISIBLE)
+    setLoading(true)
+    setMapId(id)
+  }, [mapId, flushPositions, flushShapes])
+
+  const mapsChanged = useCallback(async (prefer) => {
+    const id = await loadMaps(prefer || mapId)
+    if (id !== mapId) await switchMap(id)
+    else load()
+  }, [loadMaps, mapId, switchMap, load])
+
+  const designer = useMemo(() => ({
+    canEdit: canEditShapes,
+    stencils: new Map(stencils.map((s) => [s.key, s])),
+    onResizeEnd,
+    onLinePoints,
+  }), [canEditShapes, stencils, onResizeEnd, onLinePoints])
+
+  const onNodeDragStop = useCallback((_e, node, moved) => {
     if (!canEdit) return
-    dirtyRef.current.set(node.data.nodeId, node.position)
+    let devicesMoved = false
+    for (const n of (moved && moved.length ? moved : [node])) {
+      if (n.type === 'shape') {
+        if (!canEditShapes) continue
+        const s = n.data.shape
+        if (isLine(s.kind) && s.points) {
+          const before = toShapeNode(s).position
+          const dx = n.position.x - before.x
+          const dy = n.position.y - before.y
+          const points = s.points.map((p) => [Math.round(p[0] + dx), Math.round(p[1] + dy)])
+          putShapeGeometry({ ...s, points, x: points[0][0], y: points[0][1] })
+        } else {
+          putShapeGeometry({ ...s, x: Math.round(n.position.x), y: Math.round(n.position.y) })
+        }
+        continue
+      }
+      dirtyRef.current.set(n.data.nodeId, n.position)
+      devicesMoved = true
+    }
+    if (!devicesMoved) return
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(flushPositions, POSITION_DEBOUNCE)
-  }, [canEdit, flushPositions])
+  }, [canEdit, canEditShapes, flushPositions, putShapeGeometry])
+
+  /* Device and shape nodes live in separate state, so each change goes to
+     the list that owns it; all device logic above is untouched by shapes. */
+  const onAnyNodesChange = useCallback((changes) => {
+    const shapeChanges = []
+    const deviceChanges = []
+    for (const c of changes) (String(c.id).startsWith('s-') ? shapeChanges : deviceChanges).push(c)
+    if (shapeChanges.length) onShapeNodesChange(shapeChanges)
+    if (deviceChanges.length) onNodesChange(deviceChanges)
+  }, [onNodesChange, onShapeNodesChange])
 
   // ── Placing ───────────────────────────────────────────────────────────────
   /** Viewport centre, nudged off any node already sitting there. */
@@ -210,7 +510,7 @@ function DesignedCanvasInner({ scopeIds }) {
     try {
       const res = await api.post('/topology/map/nodes', {
         nodes: [{ device_id: device.id, x, y }],
-      })
+      }, mapParams)
       const created = res.data.created.map(toNode)
       if (created.length === 0) {
         toast.info('That device is already on the canvas')
@@ -225,7 +525,7 @@ function DesignedCanvasInner({ scopeIds }) {
     } catch (err) {
       toast.error('Could not place that device', friendlyError(err, 'Please try again.'))
     }
-  }, [freeSpot, setNodes, toast])
+  }, [freeSpot, setNodes, toast, mapParams])
 
   const revealDevice = useCallback((deviceId) => {
     const node = nodes.find((n) => n.data.device.id === deviceId)
@@ -260,7 +560,7 @@ function DesignedCanvasInner({ scopeIds }) {
     const res = await api.post('/topology/map/nodes', {
       nodes: payload,
       parent_node_id: parentNodeId || null,
-    })
+    }, mapParams)
 
     const created = res.data.created.map(toNode)
     setNodes((ns) => [...ns, ...created])
@@ -270,7 +570,7 @@ function DesignedCanvasInner({ scopeIds }) {
       return next
     })
     if (res.data.edges_created > 0) {
-      const mapRes = await api.get('/topology/map')
+      const mapRes = await api.get('/topology/map', mapParams)
       setEdges(mapRes.data.edges.map(toEdge))
     }
 
@@ -279,7 +579,7 @@ function DesignedCanvasInner({ scopeIds }) {
       `Placed ${created.length} device${created.length === 1 ? '' : 's'}`,
       skipped ? `${skipped} already on the canvas.` : undefined,
     )
-  }, [nodes, freeSpot, setNodes, setEdges, toast])
+  }, [nodes, freeSpot, setNodes, setEdges, toast, mapParams])
 
   // ── Links ─────────────────────────────────────────────────────────────────
   const isValidConnection = useCallback((c) => {
@@ -300,12 +600,12 @@ function DesignedCanvasInner({ scopeIds }) {
         target_node_id: tgt.data.nodeId,
         source_handle: params.sourceHandle || null,
         target_handle: params.targetHandle || null,
-      })
+      }, mapParams)
       setEdges((es) => [...es, toEdge(res.data)])
     } catch (err) {
       toast.error('Could not create that link', friendlyError(err, 'Please try again.'))
     }
-  }, [nodes, setEdges, toast])
+  }, [nodes, setEdges, toast, mapParams])
 
   const removeEdge = useCallback(async () => {
     const id = selectedEdge?.data?.edgeId
@@ -333,13 +633,13 @@ function DesignedCanvasInner({ scopeIds }) {
 
   const clearCanvas = useCallback(async () => {
     try {
-      await api.delete('/topology/map/nodes')
+      await api.delete('/topology/map/nodes', mapParams)
       setNodes([]); setEdges([]); setSelectedNode(null); setSelectedEdge(null)
       setConfirmClear(false)
     } catch (err) {
       toast.error('Could not clear the canvas', friendlyError(err, 'Please try again.'))
     }
-  }, [setNodes, setEdges, toast])
+  }, [setNodes, setEdges, toast, mapParams])
 
   // ── Role ──────────────────────────────────────────────────────────────────
   const setRole = useCallback(async (node, role) => {
@@ -365,11 +665,141 @@ function DesignedCanvasInner({ scopeIds }) {
     }
   }, [setNodes, toast])
 
+  // ── Several devices at once ───────────────────────────────────────────────
+  const selectedNodes = useMemo(() => nodes.filter((n) => n.selected), [nodes])
+  const multi = selectedNodes.length >= 2
+
+  const clearSelection = useCallback(() => {
+    setPicking(false)
+    setNodes((ns) => (ns.some((n) => n.selected) ? ns.map((n) => (n.selected ? { ...n, selected: false } : n)) : ns))
+  }, [setNodes])
+
+  /** Lay `group` out in a tidy grid with its top centre at `origin`; saved.
+      The grid moves down a row at a time until it covers no other device,
+      so arranging never stacks devices on top of ones already there. */
+  const arrangeGrid = useCallback((group, origin) => {
+    const sorted = [...group].sort((a, b) => ipSortKey(a.data.device.ip_address) - ipSortKey(b.data.device.ip_address))
+    const cols = Math.max(1, Math.min(8, Math.ceil(Math.sqrt(sorted.length))))
+    const startX = origin.x - ((cols - 1) * COL) / 2
+    const inGroup = new Set(sorted.map((n) => n.id))
+    const others = nodes.filter((n) => !inGroup.has(n.id))
+    const layout = (top) => sorted.map((n, i) => [n.id, {
+      x: startX + (i % cols) * COL,
+      y: top + Math.floor(i / cols) * ROW,
+    }])
+    let cells = layout(origin.y)
+    for (let tries = 0; tries < 40; tries += 1) {
+      const clash = cells.some(([, c]) => others.some(
+        (o) => Math.abs(o.position.x - c.x) < NODE_W && Math.abs(o.position.y - c.y) < NODE_H,
+      ))
+      if (!clash) break
+      cells = layout(origin.y + (tries + 1) * ROW)
+    }
+    const placed = new Map(cells)
+    setNodes((ns) => ns.map((n) => (placed.has(n.id) ? { ...n, position: placed.get(n.id) } : n)))
+    for (const n of sorted) dirtyRef.current.set(n.data.nodeId, placed.get(n.id))
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(flushPositions, 50)
+  }, [nodes, setNodes, flushPositions])
+
+  /** Arrange the selection where it already is: a grid from its top-left. */
+  const arrangeSelection = useCallback(() => {
+    if (selectedNodes.length < 2) return
+    const minX = Math.min(...selectedNodes.map((n) => n.position.x))
+    const minY = Math.min(...selectedNodes.map((n) => n.position.y))
+    const cols = Math.max(1, Math.min(8, Math.ceil(Math.sqrt(selectedNodes.length))))
+    arrangeGrid(selectedNodes, { x: minX + ((cols - 1) * COL) / 2, y: minY })
+  }, [selectedNodes, arrangeGrid])
+
+  const connectTo = useCallback(async (hub) => {
+    const group = selectedNodes.filter((n) => n.id !== hub.id)
+    setPicking(false)
+    if (group.length === 0) return
+    setBulkBusy(true)
+    try {
+      const res = await api.post('/topology/map/edges/fan-out', {
+        hub_node_id: hub.data.nodeId,
+        node_ids: group.map((n) => n.data.nodeId),
+      }, mapParams)
+      const created = res.data.created.map(toEdge)
+      setEdges((es) => [...es, ...created])
+      if (arrangeOnConnect) {
+        arrangeGrid(group, { x: hub.position.x, y: hub.position.y + CHILD_DROP })
+      }
+      const name = deviceName(hub.data.device)
+      const skipped = res.data.skipped
+      toast.success(
+        `Connected ${created.length} device${created.length === 1 ? '' : 's'} to ${name}`,
+        skipped ? `${skipped} ${skipped === 1 ? 'was' : 'were'} already linked to it.` : undefined,
+      )
+    } catch (err) {
+      toast.error('Could not connect these devices', friendlyError(err, 'Please try again.'))
+    } finally {
+      setBulkBusy(false)
+    }
+  }, [selectedNodes, arrangeOnConnect, arrangeGrid, setEdges, toast, mapParams])
+
+  const setRoleMany = useCallback(async (role) => {
+    const ids = [...new Set(selectedNodes.map((n) => n.data.device.id))]
+    setBulkBusy(true)
+    try {
+      const res = await api.post('/devices/bulk-type', { device_ids: ids, device_type: role })
+      const byId = new Map(res.data.map((d) => [d.id, d]))
+      setNodes((ns) => ns.map((n) => (
+        byId.has(n.data.device.id) ? { ...n, data: { ...n.data, device: byId.get(n.data.device.id) } } : n
+      )))
+      setDevices((ds) => ds.map((d) => byId.get(d.id) || d))
+      toast.success(`${ids.length} devices set to ${role ? deviceTypeLabel(role) : 'Untagged'}`)
+    } catch (err) {
+      toast.error('Could not change the role', friendlyError(err, 'Please try again.'))
+    } finally {
+      setBulkBusy(false)
+    }
+  }, [selectedNodes, setNodes, toast])
+
+  const removeMany = useCallback(async () => {
+    const group = selectedNodes
+    setBulkBusy(true)
+    const gone = new Set()
+    try {
+      // A few at a time: one request per node, the same as removing one.
+      for (let i = 0; i < group.length; i += 8) {
+        await Promise.all(group.slice(i, i + 8).map((n) => api.delete(`/topology/map/nodes/${n.data.nodeId}`)
+          .then(() => gone.add(n.id))))
+      }
+      toast.success(`Removed ${gone.size} devices from the map`, 'They are still in inventory.')
+    } catch (err) {
+      toast.error('Could not remove all of them', `${gone.size} of ${group.length} were removed. ${friendlyError(err, '')}`)
+    } finally {
+      setNodes((ns) => ns.filter((n) => !gone.has(n.id)))
+      setEdges((es) => es.filter((e) => !gone.has(e.source) && !gone.has(e.target)))
+      setSelectedNode(null)
+      setConfirmBulkRemove(false)
+      setBulkBusy(false)
+    }
+  }, [selectedNodes, setNodes, setEdges, toast])
+
+  // Esc cancels picking first, then clears the selection.
+  useEffect(() => {
+    if (!picking && !multi) return undefined
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || document.querySelector('[role="dialog"]')) return
+      if (picking) setPicking(false)
+      else clearSelection()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [picking, multi, clearSelection])
+
   // ── Render ────────────────────────────────────────────────────────────────
   const panelNodes = useMemo(
     () => nodes.map((n) => ({ id: n.data.nodeId, device: n.data.device })),
     [nodes],
   )
+
+  const selectedShape = selectedShapeId ? shapeById(selectedShapeId) : null
+  const background = mapMeta?.background || {}
+  const flowNodes = shapeNodes.length ? [...shapeNodes, ...visibleNodes] : visibleNodes
 
   if (loading) {
     return <div className="tmap-loading ui-help">Loading your network map…</div>
@@ -378,6 +808,20 @@ function DesignedCanvasInner({ scopeIds }) {
   return (
     <>
       <div className="tmap-toolbar">
+        {maps.length > 0 && (
+          <MapSwitcher
+            maps={maps}
+            mapId={mapId}
+            onSelect={switchMap}
+            onChanged={mapsChanged}
+            onImported={mapsChanged}
+            canEdit={canEditShapes}
+            canDelete={canDeleteMap}
+          />
+        )}
+        {canEditShapes && (
+          <ShapeToolbar tool={tool} onTool={setTool} stencils={stencils} canDeleteAsset />
+        )}
         {canEdit && (
           <>
             <DevicePicker
@@ -414,8 +858,8 @@ function DesignedCanvasInner({ scopeIds }) {
       </div>
 
       <div
-        className="card-glass tmap-flow"
-        style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}
+        className={`card-glass tmap-flow${picking ? ' is-picking' : ''}${tool ? ' dz-placing' : ''}`}
+        style={{ flex: 1, minHeight: 0, overflow: 'hidden', ...(background.color ? { background: background.color } : {}) }}
       >
         {error ? (
           <EmptyState icon={PenLine} title="Could not load your network map" description={error} />
@@ -427,7 +871,7 @@ function DesignedCanvasInner({ scopeIds }) {
               ? 'Search a device above to place it, or choose All groups to see the whole map.'
               : 'Choose All groups to see the whole map.'}
           />
-        ) : nodes.length === 0 ? (
+        ) : nodes.length === 0 && shapeNodes.length === 0 && !canEditShapes ? (
           <EmptyState
             icon={PenLine}
             title="Nothing on the canvas yet"
@@ -436,17 +880,36 @@ function DesignedCanvasInner({ scopeIds }) {
               : 'Nobody has built this diagram yet. Ask an operator to add devices.'}
           />
         ) : (
+          <DesignerContext.Provider value={designer}>
           <ReactFlow
-            nodes={visibleNodes}
+            nodes={flowNodes}
             edges={visibleEdges}
-            onNodesChange={onNodesChange}
+            onNodesChange={onAnyNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeDragStop={onNodeDragStop}
             onConnect={canEdit ? onConnect : undefined}
             isValidConnection={isValidConnection}
-            onNodeClick={(_e, n) => { setSelectedNode(n); setSelectedEdge(null) }}
-            onEdgeClick={(_e, e) => { setSelectedEdge(e); setSelectedNode(null) }}
-            onPaneClick={() => { setSelectedNode(null); setSelectedEdge(null) }}
+            onNodeClick={(_e, n) => {
+              if (n.type === 'shape') {
+                if (picking) return
+                setSelectedShapeId(n.data.shape.id); setSelectedNode(null); setSelectedEdge(null)
+                return
+              }
+              if (picking) { connectTo(n); return }
+              setSelectedNode(n); setSelectedEdge(null); setSelectedShapeId(null)
+            }}
+            // Ctrl-click (⌘ on a Mac) adds to the selection; Shift-drag draws a box.
+            multiSelectionKeyCode={['Control', 'Meta']}
+            selectionKeyCode="Shift"
+            onNodeMouseEnter={onNodeMouseEnter}
+            onNodeMouseLeave={hideHover}
+            onNodeDragStart={hideHover}
+            onMoveStart={hideHover}
+            onEdgeClick={(_e, e) => { setSelectedEdge(e); setSelectedNode(null); setSelectedShapeId(null) }}
+            onPaneClick={(e) => {
+              if (tool) { placeShape(e); return }
+              setSelectedNode(null); setSelectedEdge(null); setSelectedShapeId(null)
+            }}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, maxZoom: 2.4 }}
@@ -461,17 +924,33 @@ function DesignedCanvasInner({ scopeIds }) {
             // it is never gated on node count.
             nodesDraggable={canEdit}
             nodesConnectable={canEdit && visibleNodes.length <= 400}
-            elementsSelectable
+            // Frozen while choosing the device to connect to, so that click
+            // picks a target instead of replacing the selection.
+            elementsSelectable={!picking}
             onlyRenderVisibleElements={visibleNodes.length > 250}
             deleteKeyCode={null}
           >
-            <Background
-              gap={24}
-              size={1}
-              color={isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)'}
-            />
+            {background.grid !== false && (
+              <Background
+                gap={24}
+                size={1}
+                color={isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)'}
+              />
+            )}
+            {nodes.length === 0 && shapeNodes.length === 0 && (
+              <div className="dz-hint">
+                <p className="ui-help m-0">
+                  {tool
+                    ? 'Click anywhere to place it.'
+                    : 'Search a device by IP above to place it, or pick a shape, stencil or image from the toolbar and click the canvas.'}
+                </p>
+              </div>
+            )}
+            {/* A row in the corner, with the minimap stacked above it: both
+                default to bottom-right, where the minimap covered the buttons. */}
             <Controls
               position="bottom-right"
+              orientation="horizontal"
               style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}
             />
             {visibleNodes.length <= 300 && (
@@ -482,10 +961,42 @@ function DesignedCanvasInner({ scopeIds }) {
                 nodeBorderRadius={4}
                 nodeColor={() => ACCENT}
                 maskColor={isDark ? 'rgba(0,0,0,.6)' : 'rgba(0,0,0,.08)'}
-                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8 }}
+                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8, marginBottom: 58 }}
               />
             )}
-            {(selectedNode || selectedEdge) && (
+            {multi && (
+              <Panel position="top-center">
+                <SelectionBar
+                  count={selectedNodes.length}
+                  canEdit={canEdit}
+                  canSetRole={canSetRole}
+                  busy={bulkBusy}
+                  picking={picking}
+                  arrangeOnConnect={arrangeOnConnect}
+                  onArrangeOnConnect={setArrangeOnConnect}
+                  onStartConnect={() => setPicking(true)}
+                  onCancelConnect={() => setPicking(false)}
+                  onSetRole={setRoleMany}
+                  onArrange={arrangeSelection}
+                  onRemove={() => setConfirmBulkRemove(true)}
+                  onClear={clearSelection}
+                />
+              </Panel>
+            )}
+            {!multi && selectedShape && !selectedNode && !selectedEdge && (
+              <Panel position="bottom-left">
+                <ShapeEditor
+                  key={selectedShape.id}
+                  shape={selectedShape}
+                  canEdit={canEditShapes}
+                  onChange={updateShape}
+                  onDelete={() => deleteShape(selectedShape)}
+                  onRaise={() => putShapeGeometry({ ...selectedShape, z: (selectedShape.z || 0) + 1 })}
+                  onLower={() => putShapeGeometry({ ...selectedShape, z: (selectedShape.z || 0) - 1 })}
+                />
+              </Panel>
+            )}
+            {!multi && (selectedNode || selectedEdge) && (
               <Panel position="bottom-left">
                 <DesignedPanel
                   node={selectedNode}
@@ -496,10 +1007,12 @@ function DesignedCanvasInner({ scopeIds }) {
                   onRemoveNode={removeNode}
                   onRemoveEdge={removeEdge}
                   onOpenDevice={(id) => navigate(`/inventory/${id}`)}
+                  onDiagnose={(device, tool) => setDiagnostic({ device, tool })}
                 />
               </Panel>
             )}
           </ReactFlow>
+          </DesignerContext.Provider>
         )}
       </div>
 
@@ -515,6 +1028,34 @@ function DesignedCanvasInner({ scopeIds }) {
         />
       )}
 
+      {hoverNode && !diagnostic && (
+        <NodeHoverCard
+          key={hoverNode.id}
+          device={hoverNode.data.device}
+          anchor={hover.anchor}
+          links={linkCounts.get(hoverNode.id) || 0}
+          alerts={alertsByDevice?.get(hoverNode.data.device.id) || null}
+        />
+      )}
+
+      {diagnostic && diagnostic.tool === 'monitor' && (
+        <ReachabilityMonitor
+          key={`${diagnostic.device.id}-monitor`}
+          device={diagnostic.device}
+          onClose={() => setDiagnostic(null)}
+        />
+      )}
+
+      {diagnostic && diagnostic.tool !== 'monitor' && (
+        <DiagnosticsModal
+          // A fresh window per run: switching device or tool starts over.
+          key={`${diagnostic.device.id}-${diagnostic.tool}`}
+          device={diagnostic.device}
+          tool={diagnostic.tool}
+          onClose={() => setDiagnostic(null)}
+        />
+      )}
+
       {subnetOpen && (
         <SubnetDropModal
           open
@@ -524,6 +1065,17 @@ function DesignedCanvasInner({ scopeIds }) {
           onPlace={placeSubnet}
         />
       )}
+
+      <ConfirmDialog
+        open={confirmBulkRemove}
+        onClose={() => { if (!bulkBusy) setConfirmBulkRemove(false) }}
+        onConfirm={removeMany}
+        loading={bulkBusy}
+        title={`Remove ${selectedNodes.length} devices from the map?`}
+        message="Takes them and their links off this diagram. The devices themselves stay in inventory."
+        confirmLabel={`Remove ${selectedNodes.length} devices`}
+        tone="danger"
+      />
 
       <ConfirmDialog
         open={confirmClear}

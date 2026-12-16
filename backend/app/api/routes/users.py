@@ -4,16 +4,21 @@ There is no delete. The `users` table is shared with another product whose
 tables reference it, so deleting a row reaches beyond this application. Disabling
 an account is what ends its access here.
 """
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
+from app.core.access import branch_device_ids, load_membership
 from app.core.database import get_db
 from app.core.security import hash_password
-from app.models.subnet_group import SubnetGroup, SubnetGroupUser
+from app.models.audit_event import AuditEvent
+from app.models.subnet_group import SubnetBranch, SubnetGroup, SubnetGroupUser
 from app.models.user import User
 from app.schemas.subnet_group import AdminUserCreate, AdminUserOut, AdminUserUpdate, ResetPassword
+from app.schemas.user import AccountGrant, AccountListItem, BulkActiveRequest
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -45,6 +50,84 @@ async def _get_user(db: AsyncSession, user_id: int) -> User:
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Account not found")
     return user
+
+
+@router.get("/accounts", response_model=list[AccountListItem])
+async def list_accounts(
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(admin_only),
+):
+    """Full account view: grants, branches, scope sizes and last login.
+
+    `/users` stays small for the per-group grant form; this is the richer
+    payload for the standalone Accounts page. Everything is read in a handful
+    of set-based queries, never one query per account.
+    """
+    users = (await db.execute(select(User).order_by(func.lower(User.username)))).scalars().all()
+    rows = (await db.execute(
+        select(SubnetGroupUser, SubnetGroup.name, SubnetBranch.name)
+        .join(SubnetGroup, SubnetGroup.id == SubnetGroupUser.group_id)
+        .outerjoin(SubnetBranch, SubnetBranch.id == SubnetGroupUser.branch_id)
+        .order_by(func.lower(SubnetGroup.name))
+    )).all()
+
+    membership = await load_membership(db)
+    branch_cache: dict[tuple[int, int], set[int]] = {}
+    now = datetime.now(timezone.utc)
+    by_user: dict[int, list[AccountGrant]] = {}
+    for grant, group_name, branch_name in rows:
+        ids = set(membership.get(grant.group_id, set()))
+        if grant.branch_id is not None:
+            key = (grant.group_id, grant.branch_id)
+            if key not in branch_cache:
+                branch_cache[key] = await branch_device_ids(db, *key)
+            ids &= branch_cache[key]
+        by_user.setdefault(grant.user_id, []).append(AccountGrant(
+            group_id=grant.group_id, group_name=group_name,
+            access_level=grant.access_level,
+            branch_id=grant.branch_id, branch_name=branch_name,
+            expires_at=grant.expires_at,
+            expired=bool(grant.expires_at and grant.expires_at <= now),
+            granted_at=grant.granted_at, device_count=len(ids),
+        ))
+
+    logins: dict[str, datetime] = {}
+    if users:
+        names = [u.username for u in users]
+        for name, at in (await db.execute(
+            select(AuditEvent.actor_name, func.max(AuditEvent.occurred_at))
+            .where(AuditEvent.action == "auth.login", AuditEvent.actor_name.in_(names))
+            .group_by(AuditEvent.actor_name)
+        )).all():
+            logins[name] = at
+
+    return [AccountListItem(
+        id=u.id, username=u.username, role=u.role,
+        is_active=bool(u.is_active), must_change_password=u.must_change_password,
+        device_scope=u.device_scope,
+        groups=[g.group_name for g in by_user.get(u.id, [])],
+        grants=by_user.get(u.id, []),
+        last_login=logins.get(u.username),
+    ) for u in users]
+
+
+@router.post("/bulk-active")
+async def set_active(
+    body: BulkActiveRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(admin_only),
+):
+    """Enable or disable several accounts, keeping at least one admin active."""
+    ids = sorted(set(body.user_ids))
+    if not body.is_active and admin.id in ids:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="You cannot disable your own account")
+    users = (await db.execute(select(User).where(User.id.in_(ids)))).scalars().all()
+    if len(users) != len(ids):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Some accounts no longer exist")
+    for user in users:
+        user.is_active = body.is_active
+    await db.commit()
+    return {"updated": len(users)}
 
 
 @router.get("", response_model=list[AdminUserOut])

@@ -1,13 +1,17 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
 import api from '../api'
+import GroupSelectWithCreate from '../components/subnets/GroupSelectWithCreate'
+import CsvColumnMapper from '../components/discovery/CsvColumnMapper'
+import { parseCsvRows, hasHeader, buildMappedRows, mappingFromSuggestion } from '../components/discovery/csv'
 import {
-  Radar, CheckCircle2, XCircle, HelpCircle, Server, Loader2, ArrowRight, CircleStop,
+  Radar, CheckCircle2, XCircle, HelpCircle, Server, Loader2, ArrowRight, CircleStop, FileUp, Info,
 } from 'lucide-react'
 import {
   PageHeader, Button, Card, CardHeader, StatusBadge, TableContainer, TableFooter,
   Value, EmptyState, Callout, TableSkeleton, TextField, SelectField, SegmentedControl,
-  ConfirmDialog, useToast, friendlyError,
+  ConfirmDialog, useToast, friendlyError, Checkbox, Tag,
 } from '../components/ui'
 
 const RESULT_ICON = {
@@ -32,11 +36,16 @@ const ROW_LIMIT = 2000
 const SHOW_ALL_UP_TO = 1024
 // Until the server says otherwise; DISCOVERY_CONCURRENCY in .env.
 const DEFAULT_CONCURRENCY = 128
+// Same cap as the group-import CSV endpoint. 65,536 IPs need about 1 MB.
+const CSV_MAX_BYTES = 2_000_000
+const CSV_EXAMPLE = '192.168.1.10\n192.168.1.11\n10.0.0.5'
+const CSV_HEADER_EXAMPLE = 'ip,location,asset_tag,owner\n192.168.1.10,DC1 rack 4,A-1001,Network team'
 
 const METHODS = [
   { key: 'ip', label: 'Single IP' },
   { key: 'subnet', label: 'Subnet' },
   { key: 'range', label: 'IP range' },
+  { key: 'csv', label: 'CSV file' },
 ]
 
 const fmt = (n) => Number(n).toLocaleString()
@@ -66,12 +75,35 @@ function tooMany(count) {
   return `That is ${fmt(count)} addresses. One scan can cover at most ${fmt(MAX_ADDRESSES)} (a /16).`
 }
 
+/** One IP per line, no header. Blank lines are ignored; duplicates are kept once. */
+function readCsvIps(text) {
+  const ips = []
+  const errors = []
+  const seen = new Set()
+  let duplicates = 0
+  String(text).split(/\r?\n/).forEach((raw, index) => {
+    const value = raw.trim()
+    if (!value) return
+    if (ipv4ToInt(value) === null && !looksIpv6(value)) {
+      errors.push(`Line ${index + 1}: “${value}” is not an IP address`)
+      return
+    }
+    if (seen.has(value)) { duplicates += 1; return }
+    seen.add(value)
+    ips.push(value)
+  })
+  if (ips.length > MAX_ADDRESSES) errors.push(tooMany(ips.length))
+  return { ips, duplicates, errors }
+}
+
 /**
  * What the form would scan: the target string sent to the server, how many
  * addresses it covers, and what is wrong with it. IPv6 is passed through for
  * the server to check, with no count.
  */
-function describeTarget(method, { ip, subnet, rangeStart, rangeEnd }) {
+function describeTarget(method, {
+  ip, subnet, rangeStart, rangeEnd, csvIps, csvErrors, csvFileName,
+}) {
   if (method === 'ip') {
     const v = ip.trim()
     if (!v) return { target: '', count: 0, error: '' }
@@ -95,6 +127,14 @@ function describeTarget(method, { ip, subnet, rangeStart, rangeEnd }) {
     }
     if (count > MAX_ADDRESSES) return { target: v, count, error: tooMany(count) }
     return { target: v, count, error: '' }
+  }
+
+  if (method === 'csv') {
+    const label = csvFileName ? `${csvFileName} · ${fmt(csvIps.length)} addresses` : ''
+    if (!csvFileName) return { target: '', count: 0, error: '' }
+    if (csvErrors.length) return { target: label, count: csvIps.length, error: csvErrors[0] }
+    if (!csvIps.length) return { target: label, count: 0, error: 'Add at least one IP address to the CSV.' }
+    return { target: label, count: csvIps.length, error: '' }
   }
 
   const start = rangeStart.trim()
@@ -147,7 +187,20 @@ export default function Discovery() {
   const [subnet, setSubnet] = useState('192.168.1.0/24')
   const [rangeStart, setRangeStart] = useState('')
   const [rangeEnd, setRangeEnd] = useState('')
+  const [csvIps, setCsvIps] = useState([])
+  const [csvDuplicates, setCsvDuplicates] = useState(0)
+  const [csvErrors, setCsvErrors] = useState([])
+  const [csvFileName, setCsvFileName] = useState('')
+  const [showCsvHelp, setShowCsvHelp] = useState(false)
+  // Task 6.1: a CSV with a header row maps its columns onto fields.
+  const [csvTable, setCsvTable] = useState(null) // { headers, rows }
+  const [csvTargets, setCsvTargets] = useState([])
+  const [csvMapping, setCsvMapping] = useState({})
+  const [csvRows, setCsvRows] = useState([])
+  const [detectServices, setDetectServices] = useState(false)
   const [credentialId, setCredentialId] = useState('')
+  const [groupId, setGroupId] = useState('')
+  const [groupName, setGroupName] = useState('')
   const [credentials, setCredentials] = useState([])
   const [results, setResults] = useState([])
   const [scanning, setScanning] = useState(false)
@@ -163,8 +216,11 @@ export default function Discovery() {
   const pollRef = useRef(null)
   const navigate = useNavigate()
   const toast = useToast()
+  const { user } = useAuth()
 
-  const plan = describeTarget(method, { ip, subnet, rangeStart, rangeEnd })
+  const plan = describeTarget(method, {
+    ip, subnet, rangeStart, rangeEnd, csvIps, csvErrors, csvFileName,
+  })
   const canStart = Boolean(plan.target) && !plan.error
 
   const showResults = (data, wasStopped) => {
@@ -175,6 +231,13 @@ export default function Discovery() {
 
   /** Put a target from the server back into the form, on reload mid-scan. */
   const restoreTarget = (m, target) => {
+    if (m === 'csv') {
+      // The file itself is not persisted; keep the method and its label.
+      setMethod('csv')
+      setCsvFileName('Previous CSV upload')
+      setCsvIps([]); setCsvDuplicates(0); setCsvErrors([])
+      return
+    }
     if (!target) return
     if (m === 'ip') { setMethod('ip'); setIp(target) }
     else if (m === 'range') {
@@ -192,16 +255,20 @@ export default function Discovery() {
 
     api.get('/discovery/scan/status').then((r) => {
       if (r.data.concurrency) setConcurrency(r.data.concurrency)
+      if (r.data.group_id) setGroupId(`g:${r.data.group_id}`)
       if (r.data.running) {
         setScanning(true)
         setStatus(r.data)
         setStopping(Boolean(r.data.stopping))
-        restoreTarget(r.data.method, r.data.subnet)
-        setScannedTarget(r.data.subnet || '')
+        const label = r.data.target_label || r.data.subnet || ''
+        restoreTarget(r.data.method, r.data.subnet || label)
+        setScannedTarget(label)
         startPolling()
       } else if (r.data.results_count > 0) {
-        setScannedTarget(r.data.subnet || '')
-        restoreTarget(r.data.method, r.data.subnet)
+        setStatus(r.data)
+        const label = r.data.target_label || r.data.subnet || ''
+        setScannedTarget(label)
+        restoreTarget(r.data.method, r.data.subnet || label)
         api.get('/discovery/scan/results')
           .then((res) => showResults(res.data, r.data.stopped))
           .catch(() => {})
@@ -249,11 +316,18 @@ export default function Discovery() {
     setScanning(true)
     setScannedTarget(plan.target)
     try {
-      await api.post('/discovery/scan', {
-        subnet: plan.target,
+      const body = {
         method,
         credential_id: credentialId ? Number(credentialId) : null,
-      })
+        group_id: groupId ? Number(groupId.slice(2)) : null,
+      }
+      if (method === 'csv') {
+        body.targets = csvIps
+        const withValues = csvRows.filter((r) => Object.keys(r.values).length)
+        if (csvTable && withValues.length) body.csv_rows = withValues
+      } else body.subnet = plan.target
+      body.detect_services = detectServices
+      await api.post('/discovery/scan', body)
       startPolling()
     } catch (err) {
       setError(friendlyError(err, 'The discovery scan could not be started.'))
@@ -278,6 +352,63 @@ export default function Discovery() {
     else setRangeStart(value)
   }
 
+  const applyMapping = (table, mapping) => {
+    const built = buildMappedRows(table.rows, mapping)
+    setCsvIps(built.ips)
+    setCsvRows(built.rows)
+    setCsvDuplicates(built.duplicates)
+    const errors = [...built.errors]
+    if (built.ips.length > MAX_ADDRESSES) errors.push(tooMany(built.ips.length))
+    setCsvErrors(errors)
+  }
+
+  const onMappingChange = (next) => {
+    setCsvMapping(next)
+    if (csvTable) applyMapping(csvTable, next)
+  }
+
+  const onCsvFile = async (e) => {
+    const file = e.target.files?.[0]
+    setCsvTable(null); setCsvRows([]); setCsvMapping({})
+    if (!file) {
+      setCsvFileName(''); setCsvIps([]); setCsvErrors([]); setCsvDuplicates(0)
+      return
+    }
+    setCsvFileName(file.name)
+    if (file.size > CSV_MAX_BYTES) {
+      setCsvIps([]); setCsvDuplicates(0)
+      setCsvErrors(['The file is too large. Upload at most 2 MB.'])
+      return
+    }
+    try {
+      const text = await file.text()
+      const table = parseCsvRows(text)
+      if (hasHeader(table)) {
+        const headers = table[0]
+        const next = { headers, rows: table.slice(1) }
+        let mapping = {}
+        try {
+          const r = await api.post('/inventory/fields/csv/preview', { headers })
+          setCsvTargets(r.data.targets || [])
+          mapping = mappingFromSuggestion(headers, r.data.mapping)
+        } catch {
+          setCsvTargets([{ value: 'ip', label: 'IP address', kind: 'ip' }])
+        }
+        setCsvTable(next)
+        setCsvMapping(mapping)
+        applyMapping(next, mapping)
+        return
+      }
+      const parsed = readCsvIps(text)
+      setCsvIps(parsed.ips)
+      setCsvDuplicates(parsed.duplicates)
+      setCsvErrors(parsed.errors)
+    } catch {
+      setCsvIps([]); setCsvDuplicates(0)
+      setCsvErrors(['The file could not be read. Try saving it as plain text CSV.'])
+    }
+  }
+
   const upCount = results.filter((r) => r.status === 'up').length
   const otherCount = results.length - upCount
   const snmpCreds = credentials.filter((c) => c.type === 'snmp_v2c' || c.type === 'snmp_v3')
@@ -285,6 +416,7 @@ export default function Discovery() {
   const sorted = [...results].sort((a, b) => (a.status === 'up' ? 0 : 1) - (b.status === 'up' ? 0 : 1))
   const filtered = resultFilter === 'responding' ? sorted.filter((r) => r.status === 'up') : sorted
   const shown = filtered.slice(0, ROW_LIMIT)
+  const hasServices = results.some((r) => r.services?.length || r.roles?.length)
 
   const countText = plan.count === null
     ? 'IPv6 target. The server checks the size when the scan starts.'
@@ -297,7 +429,8 @@ export default function Discovery() {
   const done = status?.progress || 0
   const pct = total ? Math.min(100, (done / total) * 100) : 0
   const elapsed = status?.elapsed_seconds
-  const saving = status?.phase === 'saving'
+  const saving = status?.phase === 'saving' || status?.phase === 'probing'
+  const probing = status?.phase === 'probing'
   const remaining = elapsed && done > 0 && done < total ? ((total - done) * elapsed) / done : null
 
   const disabled = scanning
@@ -310,7 +443,16 @@ export default function Discovery() {
         subtitle="Sweep an address, subnet or range for live hosts and fingerprint them over SNMP"
         actions={
           results.length > 0 && !scanning
-            ? <Button icon={Server} iconRight={ArrowRight} onClick={() => navigate('/inventory')}>
+            ? <Button
+                icon={Server}
+                iconRight={ArrowRight}
+                onClick={() => {
+                  try {
+                    if (groupId) localStorage.setItem('nms_inventory_group', groupId)
+                  } catch { /* the link still works without the remembered scope */ }
+                  navigate('/inventory')
+                }}
+              >
                 View in inventory
               </Button>
             : null
@@ -402,6 +544,100 @@ export default function Discovery() {
               </>
             )}
 
+            {method === 'csv' && (
+              <div className="flex-1 min-w-[320px]">
+                <div className="flex items-center gap-2">
+                  <p className="ui-label m-0">CSV file</p>
+                  <button
+                    type="button"
+                    className="ui-icon-btn ui-icon-btn-sm"
+                    aria-label={showCsvHelp ? 'Hide CSV format help' : 'Show CSV format help'}
+                    aria-expanded={showCsvHelp}
+                    title="CSV format help"
+                    onClick={() => setShowCsvHelp((v) => !v)}
+                  >
+                    <Info size={13} aria-hidden="true" />
+                  </button>
+                </div>
+                <input
+                  type="file"
+                  accept=".csv,text/csv,text/plain"
+                  aria-label="CSV file with one IP address per line"
+                  className="ui-input"
+                  disabled={disabled}
+                  onChange={onCsvFile}
+                />
+                {showCsvHelp && (
+                  <div
+                    className="mt-2"
+                    style={{
+                      padding: 10,
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--r-sm)',
+                    }}
+                  >
+                    <p className="ui-eyebrow mb-1">Example CSV</p>
+                    <pre className="font-mono text-[12px] m-0" style={{ color: 'var(--text-secondary)' }}>
+                      {CSV_EXAMPLE}
+                    </pre>
+                    <p className="ui-help m-0 mt-1">
+                      One IP per line, no header. Blank lines are ignored.
+                    </p>
+                    <p className="ui-eyebrow mb-1 mt-3">Or with a header row</p>
+                    <pre className="font-mono text-[12px] m-0" style={{ color: 'var(--text-secondary)' }}>
+                      {CSV_HEADER_EXAMPLE}
+                    </pre>
+                    <p className="ui-help m-0 mt-1">
+                      Map each column to the IP address, a standard field (location, name, type,
+                      latitude, longitude, site) or a custom field. Values are saved once the scan
+                      has added the devices.
+                    </p>
+                  </div>
+                )}
+                {csvFileName && (
+                  <p className="ui-help mt-2">
+                    <FileUp size={12} aria-hidden="true" /> <strong>{csvFileName}</strong> ·{' '}
+                    {fmt(csvIps.length)} address{csvIps.length !== 1 ? 'es' : ''}
+                    {csvDuplicates > 0 && ` · ${fmt(csvDuplicates)} duplicate${csvDuplicates !== 1 ? 's' : ''} skipped`}
+                  </p>
+                )}
+                {csvTable && (
+                  <div className="mt-3">
+                    <p className="ui-label">Columns</p>
+                    <CsvColumnMapper
+                      headers={csvTable.headers}
+                      sample={csvTable.rows[0] || []}
+                      targets={csvTargets}
+                      mapping={csvMapping}
+                      onChange={onMappingChange}
+                      disabled={disabled}
+                    />
+                  </div>
+                )}
+                {csvErrors.length > 0 && (
+                  <div className="mt-2">
+                    <Callout tone="danger" icon={XCircle}>
+                      {csvErrors.slice(0, 5).join(' · ')}
+                      {csvErrors.length > 5 && ` · +${csvErrors.length - 5} more`}
+                    </Callout>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <GroupSelectWithCreate
+              value={groupId}
+              onChange={(next, group) => {
+                if (disabled) return
+                setGroupId(next)
+                setGroupName(group?.name || '')
+              }}
+              disabled={disabled}
+              allowCreate={user?.role === 'admin' || user?.role === 'operator'}
+              className="min-w-[220px]"
+            />
+
             <SelectField
               label="Credential profile"
               value={credentialId}
@@ -417,6 +653,15 @@ export default function Discovery() {
                 <option key={c.id} value={c.id}>{c.name} ({c.type})</option>
               ))}
             </SelectField>
+            <div style={{ paddingTop: 26 }}>
+              <Checkbox
+                label="Detect services and protocols"
+                description="SSH, Telnet, HTTP(S), SMTP, POP3, WMI/WinRM, JMX, SOAP/REST, LDAP/Kerberos, SNMPv3"
+                checked={detectServices}
+                disabled={disabled}
+                onChange={(e) => setDetectServices(e.target.checked)}
+              />
+            </div>
             <div style={{ paddingTop: 22 }}>
               <Button
                 type="submit"
@@ -440,11 +685,13 @@ export default function Discovery() {
             <Loader2 size={18} className="animate-spin shrink-0" style={{ color: 'var(--accent-text)' }} aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                {saving ? 'Saving results for ' : stopping ? 'Stopping scan of ' : 'Scanning '}
+                {probing ? 'Detecting services on ' : saving ? 'Saving results for ' : stopping ? 'Stopping scan of ' : 'Scanning '}
                 <span className="font-mono">{scannedTarget}</span>
               </p>
               <p className="ui-meta" aria-live="polite">
-                {saving
+                {probing
+                  ? `Probing ${fmt(status?.probing || 0)} responding hosts for protocols and services.`
+                  : saving
                   ? `Adding ${fmt(done)} checked addresses to inventory.`
                   : stopping
                     ? `Finishing the hosts already being checked. ${fmt(done)} of ${fmt(total)} checked so far.`
@@ -517,6 +764,22 @@ export default function Discovery() {
             {' '}The poller re-checks unknown addresses every 30 seconds and promotes them to{' '}
             <span style={{ color: 'var(--success)' }}>online</span> automatically once they respond.
           </p>
+          {status?.csv_fields && (
+            <p className="ui-meta mb-4">
+              CSV columns: {fmt(status.csv_fields.updated || 0)} device{status.csv_fields.updated === 1 ? '' : 's'} updated
+              {status.csv_fields.unknown_count > 0 && ` · ${fmt(status.csv_fields.unknown_count)} addresses not in inventory`}
+              {status.csv_fields.error_count > 0 && ` · ${fmt(status.csv_fields.error_count)} rows with errors`}
+              {status.csv_fields.errors?.length > 0 && ` (${status.csv_fields.errors.slice(0, 3).map((e) => `row ${e.row}: ${e.error}`).join('; ')})`}
+            </p>
+          )}
+          {status?.grouped && (
+            <p className="ui-meta mb-4">
+              {groupName
+                ? `All ${fmt(results.length)} addresses were placed in ${groupName}.`
+                : `All ${fmt(results.length)} addresses were placed in the selected group.`}
+              {status.grouped.moved > 0 && ` ${fmt(status.grouped.moved)} were moved from another group.`}
+            </p>
+          )}
           <div className="mb-3">
             <SegmentedControl
               ariaLabel="Show results"
@@ -550,7 +813,7 @@ export default function Discovery() {
           <EmptyState
             icon={Radar}
             title="No discovery results yet"
-            description="Enter an IP address, subnet or range above and run an active scan. Responding hosts are added to inventory automatically."
+            description="Enter an IP address, subnet or range above and run an active scan. Every address is added to inventory, optionally inside a group."
           />
         ) : results.length === 0 ? (
           <TableSkeleton rows={5} columns={6} />
@@ -570,6 +833,7 @@ export default function Discovery() {
                 <th scope="col">Vendor</th>
                 <th scope="col">Model</th>
                 <th scope="col">Detail</th>
+                {hasServices && <th scope="col">Services</th>}
               </tr>
             </thead>
             <tbody>
@@ -589,6 +853,14 @@ export default function Discovery() {
                         <span className="ui-meta truncate">{r.detail || ''}</span>
                       </span>
                     </td>
+                    {hasServices && (
+                      <td>
+                        <span className="flex flex-wrap gap-1">
+                          {(r.roles || []).map((x) => <Tag key={`r-${x}`} tone="accent">{x.replace(/_/g, ' ')}</Tag>)}
+                          {(r.services || []).map((x) => <Tag key={x}>{x}</Tag>)}
+                        </span>
+                      </td>
+                    )}
                   </tr>
                 )
               })}

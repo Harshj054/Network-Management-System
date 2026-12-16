@@ -59,7 +59,16 @@ async def _current_scope(user: User) -> tuple[bool, set[int] | None, bool]:
         return True, await allowed_device_ids(session, fresh), fresh.role == "auditor"
 
 
-def _visible(raw: str, scope: set[int] | None, status_only: bool = False) -> bool:
+def _visible(raw: str, scope: set[int] | None, status_only: bool = False,
+             user_id: int | None = None) -> bool:
+    # Personal notices (Task 5.1) go only to the people they name.
+    if '"notification"' in raw:
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            return False
+        if isinstance(event, dict) and event.get("type") == "notification":
+            return not status_only and user_id in (event.get("user_ids") or [])
     if scope is None and not status_only:
         return True
     try:
@@ -104,7 +113,7 @@ async def ws_events(ws: WebSocket):
                 data = msg["data"]
                 if isinstance(data, bytes):
                     data = data.decode()
-                if _visible(data, scope, status_only):
+                if _visible(data, scope, status_only, user.id):
                     await ws.send_text(data)
             else:
                 await asyncio.sleep(0.1)

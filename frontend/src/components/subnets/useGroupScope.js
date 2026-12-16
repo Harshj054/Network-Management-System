@@ -14,7 +14,7 @@ function remembered(key) {
  * is the Set of device ids to show, or null for no filter. While a selection is
  * resolving it is an empty Set, so a page never flashes everything first.
  */
-export default function useGroupScope(storageKey) {
+export default function useGroupScope(storageKey, withDeviceIds = true) {
   const [groups, setGroups] = useState([])
   const [value, setValueState] = useState(() => remembered(storageKey))
   const [resolved, setResolved] = useState({ key: '', ids: null })
@@ -36,7 +36,7 @@ export default function useGroupScope(storageKey) {
   }, [])
 
   useEffect(() => {
-    if (!value) return undefined
+    if (!value || !withDeviceIds) return undefined
     let cancelled = false
     const [, groupId, branchId] = value.split(':')
     api.get(`/subnet-groups/${groupId}/device-ids`, { params: branchId ? { branch_id: branchId } : {} })
@@ -46,7 +46,7 @@ export default function useGroupScope(storageKey) {
         if (!cancelled) setValue('')
       })
     return () => { cancelled = true }
-  }, [value, setValue])
+  }, [value, setValue, withDeviceIds])
 
   const pending = Boolean(value) && resolved.key !== value
   const scopeIds = useMemo(() => {

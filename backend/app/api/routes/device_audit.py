@@ -32,6 +32,7 @@ from app.api.routes.audit import _full_read
 from app.api.deps import get_current_user
 from app.core.access import allowed_device_ids, ensure_device_access, load_membership
 from app.core.database import get_db
+from app.alarms.queries import is_open_clause
 from app.models.active_alert import ActiveAlert
 from app.models.audit_event import AuditEvent
 from app.models.device import Device
@@ -79,7 +80,7 @@ IDENTITY_FIELDS = (
     "device_type", "location", "status", "snmp_status",
 )
 
-SEVERITY_RANK = {"critical": 0, "warning": 1, "info": 2}
+SEVERITY_RANK = {"critical": 0, "major": 1, "minor": 2, "warning": 3, "info": 4}
 
 # An empty string is not a recorded value. This estate holds both spellings
 # of "not known" -- 944 devices with a NULL hostname and one with '' -- and
@@ -218,8 +219,7 @@ def _apply(stmt, f: RosterFilters):
     if f.with_alerts is not None:
         open_for = (
             select(ActiveAlert.device_id)
-            .where(ActiveAlert.device_id == Device.id,
-                   ActiveAlert.resolved_at.is_(None))
+            .where(ActiveAlert.device_id == Device.id, is_open_clause())
             .exists()
         )
         stmt = stmt.where(open_for if f.with_alerts else ~open_for)
@@ -276,7 +276,7 @@ async def build_roster(db: AsyncSession, f: RosterFilters) -> DeviceRosterPage:
         per_severity: dict[int, dict[str, int]] = {}
         for device_id, severity, count in (await db.execute(
             select(ActiveAlert.device_id, ActiveAlert.severity, func.count())
-            .where(ActiveAlert.device_id.in_(ids), ActiveAlert.resolved_at.is_(None))
+            .where(ActiveAlert.device_id.in_(ids), is_open_clause())
             .group_by(ActiveAlert.device_id, ActiveAlert.severity)
         )).all():
             per_severity.setdefault(device_id, {})[severity] = count
@@ -481,7 +481,7 @@ async def build_dossier(
         .where(ActiveAlert.device_id == device_id)
         # Open before resolved, then newest first: an unresolved alert from
         # last year matters more than one cleared this morning.
-        .order_by(ActiveAlert.resolved_at.is_(None).desc(),
+        .order_by(is_open_clause().desc(),
                   ActiveAlert.triggered_at.desc())
         .limit(MAX_ALERTS + 1)
     )).scalars().all()
@@ -490,7 +490,7 @@ async def build_dossier(
 
     counts = dict((await db.execute(
         select(ActiveAlert.severity, func.count())
-        .where(ActiveAlert.device_id == device_id, ActiveAlert.resolved_at.is_(None))
+        .where(ActiveAlert.device_id == device_id, is_open_clause())
         .group_by(ActiveAlert.severity)
     )).all())
     resolved_total = (await db.execute(
@@ -500,8 +500,7 @@ async def build_dossier(
     )).scalar() or 0
     oldest_open = (await db.execute(
         select(func.min(ActiveAlert.triggered_at))
-        .where(ActiveAlert.device_id == device_id,
-               ActiveAlert.resolved_at.is_(None))
+        .where(ActiveAlert.device_id == device_id, is_open_clause())
     )).scalar()
 
     monitoring = MonitoringPosture(
@@ -521,6 +520,7 @@ async def build_dossier(
                 id=a.id, severity=a.severity, message=a.message,
                 triggered_at=a.triggered_at, resolved_at=a.resolved_at,
                 age_hours=_hours_since(a.triggered_at, a.resolved_at),
+                state=a.state, suppressed_by=a.suppressed_by,
             )
             for a in alert_rows
         ],

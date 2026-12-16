@@ -28,6 +28,7 @@ from app.core.access import (
     descendants,
     load_membership,
     load_rules,
+    refuse_if_restricted,
 )
 from app.core.database import get_db
 from app.core.membership import (
@@ -76,6 +77,8 @@ from app.schemas.subnet_group import (
 router = APIRouter(prefix="/subnet-groups", tags=["groups"])
 
 admin_only = require_role(["admin"])
+# Creating a group is also offered in Discovery, so operators may create one.
+group_creator = require_role(["admin", "operator"])
 
 # Held while entries are checked and saved, so two administrators cannot each
 # pass the overlap check and then save overlapping groups.
@@ -241,6 +244,7 @@ def _entry_out(entry, devices: dict[int, Device]) -> EntryOut:
 
 async def _checked_entries(
     db: AsyncSession, entries: list[EntryIn], exclude_id: int | None,
+    allow_empty: bool = False,
 ) -> list[_Entry]:
     """Parse and validate entries for saving, or raise saying what is wrong."""
     devices = await _all_devices(db)
@@ -249,7 +253,7 @@ async def _checked_entries(
         if error and error != "This is already in the list":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=error)
     parsed = [e for e, _ in read if e is not None]
-    if not any(not e.exclude for e in parsed):
+    if not allow_empty and not any(not e.exclude for e in parsed):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             detail="Add at least one IP address, range, subnet or device",
@@ -449,15 +453,16 @@ async def list_groups(
 async def create_group(
     body: GroupCreate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(admin_only),
+    user: User = Depends(group_creator),
 ):
+    refuse_if_restricted(user, "Ask an administrator to create groups")
     name = body.name.strip()
     if not name:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Enter a group name")
     await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ENTRY_WRITE_LOCK})
     if await _name_taken(db, name):
         raise HTTPException(status.HTTP_409_CONFLICT, detail="A group with this name already exists")
-    entries = await _checked_entries(db, body.entries, None)
+    entries = await _checked_entries(db, body.entries, None, allow_empty=True)
     group = SubnetGroup(
         name=name,
         description=(body.description or "").strip() or None,

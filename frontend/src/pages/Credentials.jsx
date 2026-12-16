@@ -12,8 +12,43 @@ import {
   PasswordField, useToast, friendlyError,
 } from '../components/ui'
 
-const TYPE_LABELS = { snmp_v2c: 'SNMP v2c', snmp_v3: 'SNMP v3', ssh: 'SSH' }
-const EMPTY_FORM = { name: '', type: 'ssh', username: '', password: '', community_string: '' }
+const TYPE_LABELS = {
+  snmp_v2c: 'SNMP v2c', snmp_v3: 'SNMP v3', ssh: 'SSH',
+  vcenter: 'VMware vCenter/ESXi', prism: 'Nutanix Prism', xapi: 'Citrix XAPI', proxmox: 'Proxmox VE API token', winrm: 'Hyper-V (WinRM)', cisco_eox: 'Cisco EoX API',
+}
+/* Phase 8: API logins for hypervisor managers and the Cisco EoX service.
+   All store a username and a password; EoX calls them client ID and secret. */
+const API_TYPES = ['vcenter', 'prism', 'xapi', 'proxmox', 'winrm', 'cisco_eox']
+const EMPTY_FORM = {
+  name: '', type: 'ssh', username: '', password: '', community_string: '',
+  security_level: 'authPriv', auth_protocol: 'SHA', priv_protocol: 'AES', priv_password: '',
+  context_name: '',
+}
+// SNMPv3 (Task 6.1). "C" privacy variants use Cisco's AES key extension.
+const V3_LEVELS = [
+  { value: 'noAuthNoPriv', label: 'No authentication, no privacy' },
+  { value: 'authNoPriv', label: 'Authentication, no privacy' },
+  { value: 'authPriv', label: 'Authentication and privacy' },
+]
+const AUTH_PROTOCOLS = ['MD5', 'SHA', 'SHA224', 'SHA256', 'SHA384', 'SHA512']
+const PRIV_PROTOCOLS = ['DES', '3DES', 'AES', 'AES192', 'AES256', 'AES192C', 'AES256C']
+
+/** The request body for the chosen type: v3 fields only for v3. */
+function credentialBody(form) {
+  const base = { name: form.name, type: form.type, username: form.username || null }
+  if (form.type === 'ssh' || API_TYPES.includes(form.type)) return { ...base, password: form.password || null }
+  if (form.type === 'snmp_v2c') return { ...base, username: null, community_string: form.community_string || null }
+  const level = form.security_level
+  return {
+    ...base,
+    security_level: level,
+    auth_protocol: level === 'noAuthNoPriv' ? null : form.auth_protocol,
+    password: level === 'noAuthNoPriv' ? null : (form.password || null),
+    priv_protocol: level === 'authPriv' ? form.priv_protocol : null,
+    priv_password: level === 'authPriv' ? (form.priv_password || null) : null,
+    context_name: form.context_name || null,
+  }
+}
 
 export default function Credentials() {
   const [creds, setCreds] = useState([])
@@ -66,7 +101,7 @@ export default function Credentials() {
     setFormError('')
     setSaving(true)
     try {
-      const created = await api.post('/credentials', form)
+      const created = await api.post('/credentials', credentialBody(form))
       /* Attaching is a second call on purpose: it keeps one code path for
          assignment, so the create dialog and the table action cannot drift
          apart in how they resolve SSH conflicts. */
@@ -154,11 +189,13 @@ export default function Credentials() {
     ssh: creds.filter((c) => c.type === 'ssh').length,
     snmp_v2c: creds.filter((c) => c.type === 'snmp_v2c').length,
     snmp_v3: creds.filter((c) => c.type === 'snmp_v3').length,
+    api: creds.filter((c) => API_TYPES.includes(c.type)).length,
   }), [creds])
 
   const filtered = useMemo(() => {
     let list = creds
-    if (typeFilter !== 'all') list = list.filter((c) => c.type === typeFilter)
+    if (typeFilter === 'api') list = list.filter((c) => API_TYPES.includes(c.type))
+    else if (typeFilter !== 'all') list = list.filter((c) => c.type === typeFilter)
     if (search.trim()) {
       const q = search.toLowerCase()
       list = list.filter((c) =>
@@ -172,8 +209,12 @@ export default function Credentials() {
 
   const hasFilters = Boolean(search.trim()) || typeFilter !== 'all'
   const clearFilters = () => { setSearch(''); setTypeFilter('all') }
-  const needsUser = form.type === 'ssh' || form.type === 'snmp_v3'
-  const needsCommunity = form.type === 'snmp_v2c' || form.type === 'snmp_v3'
+  const needsUser = form.type === 'ssh' || API_TYPES.includes(form.type)
+  const isEox = form.type === 'cisco_eox'
+  const isProxmox = form.type === 'proxmox'
+  const isWinrm = form.type === 'winrm'
+  const needsCommunity = form.type === 'snmp_v2c'
+  const isV3 = form.type === 'snmp_v3'
   const newConflicts = useMemo(
     () => (form.type === 'ssh' ? conflictsFor(devices, newDeviceIds, null) : []),
     [devices, newDeviceIds, form.type]
@@ -225,6 +266,7 @@ export default function Credentials() {
               { key: 'ssh', label: 'SSH', count: typeCounts.ssh },
               { key: 'snmp_v2c', label: 'SNMP v2c', count: typeCounts.snmp_v2c },
               { key: 'snmp_v3', label: 'SNMP v3', count: typeCounts.snmp_v3 },
+              { key: 'api', label: 'API', count: typeCounts.api },
             ]}
           />
           {hasFilters && <Button size="sm" variant="ghost" onClick={clearFilters}>Clear filters</Button>}
@@ -290,7 +332,18 @@ export default function Credentials() {
                   return (
                     <tr key={c.id}>
                       <td className="ui-cell-primary">{c.name}</td>
-                      <td><Tag tone="accent">{TYPE_LABELS[c.type] || c.type}</Tag></td>
+                      <td>
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          <Tag tone="accent">{TYPE_LABELS[c.type] || c.type}</Tag>
+                          {c.type === 'snmp_v3' && c.security_level && (
+                            <span className="ui-meta" title="Security level · authentication · privacy">
+                              {c.security_level}
+                              {c.auth_protocol && ` · ${c.auth_protocol}`}
+                              {c.priv_protocol && ` · ${c.priv_protocol}`}
+                            </span>
+                          )}
+                        </span>
+                      </td>
                       <td className="ui-cell-mono"><Value>{c.username}</Value></td>
                       <td>
                         {/* Metadata only — the stored secret is never sent to the client. */}
@@ -384,21 +437,94 @@ export default function Credentials() {
             <option value="ssh">SSH</option>
             <option value="snmp_v2c">SNMP v2c</option>
             <option value="snmp_v3">SNMP v3</option>
+            <option value="vcenter">VMware vCenter / ESXi</option>
+            <option value="prism">Nutanix Prism</option>
+            <option value="xapi">Citrix Hypervisor (XAPI)</option>
+            <option value="proxmox">Proxmox VE API token</option>
+            <option value="winrm">Microsoft Hyper-V (WinRM)</option>
+            <option value="cisco_eox">Cisco EoX API</option>
           </SelectField>
 
           {needsUser && (
             <>
               <TextField
-                label="Username"
+                label={isEox ? 'Client ID' : isProxmox ? 'Token ID' : 'Username'}
+                placeholder={isProxmox ? 'nms@pve!monitor' : isWinrm ? 'DOMAIN\\username or user@domain' : undefined}
+                help={isProxmox ? 'user@realm!tokenname. Give the token the PVEAuditor role on / (read only).'
+                  : isWinrm ? 'DOMAIN\\username or user@domain. Map this account to the NMS JEA endpoint on each Hyper-V host (read only).'
+                  : undefined}
                 value={form.username}
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
                 autoComplete="off"
               />
               <PasswordField
-                label="Password"
+                label={isEox ? 'Client secret' : isProxmox ? 'Token secret' : 'Password'}
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 autoComplete="new-password"
+              />
+            </>
+          )}
+
+          {isV3 && (
+            <>
+              <TextField
+                label="USM user name"
+                required
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                autoComplete="off"
+              />
+              <SelectField
+                label="Security level"
+                value={form.security_level}
+                onChange={(e) => setForm({ ...form, security_level: e.target.value })}
+              >
+                {V3_LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+              </SelectField>
+              {form.security_level !== 'noAuthNoPriv' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <SelectField
+                    label="Authentication protocol"
+                    value={form.auth_protocol}
+                    onChange={(e) => setForm({ ...form, auth_protocol: e.target.value })}
+                  >
+                    {AUTH_PROTOCOLS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </SelectField>
+                  <PasswordField
+                    label="Authentication key"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    autoComplete="new-password"
+                    help="At least 8 characters."
+                  />
+                </div>
+              )}
+              {form.security_level === 'authPriv' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <SelectField
+                    label="Privacy protocol"
+                    value={form.priv_protocol}
+                    onChange={(e) => setForm({ ...form, priv_protocol: e.target.value })}
+                    help="AES192C/AES256C use Cisco's key extension; the plain ones suit Net-SNMP and most others."
+                  >
+                    {PRIV_PROTOCOLS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </SelectField>
+                  <PasswordField
+                    label="Privacy key"
+                    value={form.priv_password}
+                    onChange={(e) => setForm({ ...form, priv_password: e.target.value })}
+                    autoComplete="new-password"
+                    help="At least 8 characters."
+                  />
+                </div>
+              )}
+              <TextField
+                label="Context name"
+                value={form.context_name}
+                onChange={(e) => setForm({ ...form, context_name: e.target.value })}
+                autoComplete="off"
+                help="Usually empty."
               />
             </>
           )}

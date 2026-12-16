@@ -14,6 +14,7 @@ Architecture:
 """
 
 import argparse
+import hashlib
 import asyncio
 import json
 import logging
@@ -27,7 +28,8 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.device import Device
 from app.models.syslog import Syslog
-from app.models.active_alert import ActiveAlert
+from app.alarms.contract import AlarmEvent, Severity, raise_alarm
+from app.core import realtime
 from app.models.alert_rule import AlertRule
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -63,20 +65,76 @@ async def refresh_device_cache():
     _cache_expiry = now + 60  # refresh every 60s
 
 
+# RFC 5424: <PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG
+RFC5424_RE = re.compile(
+    r"<(\d{1,3})>1 (\S+) (\S+) (\S+) (\S+) (\S+) (-|(?:\[(?:[^\]\\]|\\.)*\])+)\s?(.*)",
+    re.S,
+)
+# RFC 3164 tag at the start of the message: "sshd[1234]: ..." or "kernel: ...".
+TAG_RE = re.compile(r"^([A-Za-z0-9_.\-/]{1,48})(?:\[\d+\])?:\s")
+# Cisco-style mnemonic: "%LINK-3-UPDOWN:" (facility LINK, mnemonic UPDOWN).
+MNEMONIC_RE = re.compile(r"%([A-Z0-9_]{1,30})-(\d)-([A-Z0-9_]{1,30})\b")
+
+
+def _nil(v: str | None) -> str | None:
+    return None if v in (None, "", "-") else v
+
+
+def header_fields(message: str, hostname: str | None = None) -> tuple[str | None, str | None]:
+    """(app_name, msgid) from an RFC 3164 message: the tag, else the Cisco
+    facility; the Cisco mnemonic (FACILITY-SEV-MNEMONIC) as the message id."""
+    app = None
+    m = TAG_RE.match(message)
+    if m:
+        app = m.group(1)
+    elif hostname and hostname.endswith(":") and TAG_RE.match(hostname + " "):
+        app = TAG_RE.match(hostname + " ").group(1)
+    msgid = None
+    c = MNEMONIC_RE.search(message[:200])
+    if c:
+        msgid = f"{c.group(1)}-{c.group(2)}-{c.group(3)}"
+        app = app or c.group(1)
+    if app and app.isdigit():       # a Cisco sequence number ("123:"), not a program
+        app = c.group(1) if c else None
+    return (app[:48] if app else None), (msgid[:64] if msgid else None)
+
+
 def parse_syslog(data: bytes, source_ip: str) -> dict | None:
     try:
         text = data.decode("utf-8", errors="replace").strip()
     except Exception:
         return None
 
+    m5 = RFC5424_RE.match(text)
+    if m5:
+        pri = int(m5.group(1))
+        severity_num = pri & 0x07
+        message = (m5.group(8) or "").lstrip("\ufeff").strip()
+        app, msgid = _nil(m5.group(4)), _nil(m5.group(6))
+        if msgid is None or app is None:
+            a2, m2 = header_fields(message)
+            app, msgid = app or a2, msgid or m2
+        return {
+            "facility": pri >> 3,
+            "severity_num": severity_num,
+            "severity": SEVERITY_NAMES.get(severity_num, "info"),
+            "hostname": _nil(m5.group(3)) or source_ip,
+            "message": message,
+            "app_name": app[:48] if app else None,
+            "msgid": msgid[:64] if msgid else None,
+        }
+
     m = RFC3164_RE.match(text)
     if not m:
+        app, msgid = header_fields(text)
         return {
             "facility": 1,
             "severity_num": 6,
             "severity": "info",
             "hostname": source_ip,
             "message": text,
+            "app_name": app,
+            "msgid": msgid,
         }
 
     pri = int(m.group(1))
@@ -84,14 +142,17 @@ def parse_syslog(data: bytes, source_ip: str) -> dict | None:
     severity_num = pri & 0x07
     severity = SEVERITY_NAMES.get(severity_num, "info")
     hostname = m.group(3) or source_ip
-    message = m.group(4) or ""
+    message = (m.group(4) or "").strip()
+    app, msgid = header_fields(message, m.group(3))
 
     return {
         "facility": facility,
         "severity_num": severity_num,
         "severity": severity,
         "hostname": hostname,
-        "message": message.strip(),
+        "message": message,
+        "app_name": app,
+        "msgid": msgid,
     }
 
 
@@ -120,59 +181,63 @@ async def process_syslog(source_ip: str, parsed: dict, redis_client: aioredis.Re
             facility=parsed["facility"],
             severity=parsed["severity"],
             message=parsed["message"],
+            app_name=parsed.get("app_name"),
+            msgid=parsed.get("msgid"),
         )
         session.add(syslog_entry)
         await session.commit()
 
-    # Evaluate alert conditions
+    # Evaluate alert conditions (K1). emerg/alert/crit -> Critical, err ->
+    # Major; warning and below are not alarms (decision 10). Repeats of the
+    # same message fold into one alarm with a count (Task 2.1).
     alert_generated = False
-    severity_num = parsed["severity_num"]
-
-    if severity_num <= 3:  # error, critical, alert, emergency
-        async with AsyncSessionLocal() as session:
-            alert = ActiveAlert(
-                device_id=device_id,
-                alert_rule_id=None,
-                message=f"Syslog {parsed['severity'].upper()}: {parsed['message'][:200]}",
-                severity="critical" if severity_num <= 2 else "warning",
-                triggered_at=now,
-            )
-            session.add(alert)
-            await session.commit()
-            await session.refresh(alert)
-            alert_generated = True
-
-            payload = {
-                "type": "alert",
-                "alert_id": alert.id,
-                "device_id": device_id,
-                "ip_address": source_ip,
-                "severity": alert.severity,
-                "message": alert.message,
-                "triggered_at": now.isoformat(),
-                "source": "syslog",
-            }
-            try:
-                await redis_client.publish("nms_realtime", json.dumps(payload))
-            except Exception:
-                pass
+    severity = Severity.from_syslog(parsed["severity_num"])
+    if severity is not None:
+        outcome = await raise_alarm(AlarmEvent(
+            source="syslog", device_id=device_id, severity=severity,
+            message=f"Syslog {parsed['severity'].upper()}: {parsed['message'][:200]}",
+            at=now, rule_ref="syslog", dedup_key=syslog_dedup_key(device_id, severity, parsed["message"]),
+        ), redis=redis_client)
+        alert_generated = outcome.action == "inserted"
 
     # Always publish syslog event for live feed
-    syslog_payload = {
-        "type": "syslog",
-        "device_id": device_id,
-        "ip_address": source_ip,
-        "severity": parsed["severity"],
-        "message": parsed["message"][:500],
-        "timestamp": now.isoformat(),
-    }
-    try:
-        await redis_client.publish("nms_realtime", json.dumps(syslog_payload))
-    except Exception:
-        pass
+    await realtime.publish(redis_client, realtime.SyslogEvent(
+        device_id=device_id, ip_address=source_ip, severity=parsed["severity"],
+        message=parsed["message"][:500], timestamp=now.isoformat()))
 
     if alert_generated:
         log.warning(f"ALERT from {source_ip}: {parsed['severity']} — {parsed['message'][:80]}")
+
+
+# What varies between repeats of "the same" message: numbers, addresses,
+# hex. Masked before the message becomes part of the de-duplication key, so
+# "Gi0/1 down, 3 retries" and "Gi0/1 down, 4 retries" are one alarm.
+_MASKS = (
+    (re.compile(r"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", re.I), "<mac>"),
+    (re.compile(r"\b(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}\b", re.I), "<mac>"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "<ip>"),
+    (re.compile(r"\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b", re.I), "<ip6>"),
+    (re.compile(r"\b0x[0-9a-f]+\b", re.I), "<hex>"),
+    (re.compile(r"\b[0-9a-f]{8,}\b", re.I), "<hex>"),
+    (re.compile(r"(?<![A-Za-z/])\d+(?:\.\d+)?"), "<n>"),
+)
+
+
+def normalise_message(message: str) -> str:
+    """The shape of a syslog message with its varying parts masked.
+
+    Interface names keep their numbers (Gi0/1 and Gi0/2 are different
+    problems): a digit run directly after a letter or slash is not masked.
+    """
+    out = message.strip()
+    for pattern, mask in _MASKS:
+        out = pattern.sub(mask, out)
+    return re.sub(r"\s+", " ", out).lower()
+
+
+def syslog_dedup_key(device_id: int, severity, message: str) -> str:
+    digest = hashlib.sha1(normalise_message(message).encode()).hexdigest()[:20]
+    return f"syslog:{device_id}:{Severity.parse(severity).value}:{digest}"
 
 
 class SyslogProtocol(asyncio.DatagramProtocol):

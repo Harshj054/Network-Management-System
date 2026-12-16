@@ -9,14 +9,23 @@ import '@xyflow/react/dist/style.css'
 import { useNavigate } from 'react-router-dom'
 import api from '../api'
 import { useTheme } from '../context/ThemeContext'
-import { Radar, Loader2, RefreshCw, Maximize2, Minimize2, Trash2, X, ExternalLink, WifiOff, Share2, PenLine } from 'lucide-react'
+import { Radar, Loader2, RefreshCw, Maximize2, Minimize2, Trash2, X, ExternalLink, WifiOff, Share2, PenLine, GitBranch, Network, Globe, CalendarClock } from 'lucide-react'
+import { useAuth } from '../context/AuthContext'
+import SuggestParentsModal from '../components/topology/SuggestParentsModal'
 import PageLoader from '../components/PageLoader'
 import { EmptyState, Tabs } from '../components/ui'
 import DesignedCanvas from '../components/topology/DesignedCanvas'
 import MoreBar from '../components/topology/MoreBar'
 import { INITIAL_VISIBLE, VISIBLE_STEP, visibilityOrder } from '../components/topology/visibility'
 import { STATUS_LABEL } from '../components/topology/status'
+import { useMaintenance } from '../context/MaintenanceContext'
 import GroupSelect from '../components/subnets/GroupSelect'
+import TopologyLegend from '../components/topology/TopologyLegend'
+import TopologySettings from '../components/topology/TopologySettings'
+import MacSearch from '../components/topology/MacSearch'
+import SubnetView from '../components/topology/SubnetView'
+import GeoView from '../components/topology/GeoView'
+import { LINK_LEGEND, fmtTime, linkStyle, protocolMeta, protocolOf } from '../components/topology/linkLegend'
 import useGroupScope from '../components/subnets/useGroupScope'
 
 // Which view the page opens on, mirroring nms_inventory_view. The designed
@@ -70,6 +79,11 @@ function ensureNocStyles() {
     .noc-bar         { width: 6px; flex-shrink: 0; background: var(--node-unknown-fill); }
     .noc-card[data-status="up"]   .noc-bar { background: var(--node-up-fill); }
     .noc-card[data-status="down"] .noc-bar { background: var(--node-down-fill); }
+    .noc-card[data-status="maintenance"] {
+      border-color: color-mix(in srgb, var(--plum) 55%, var(--border));
+      border-style: dashed;
+    }
+    .noc-card[data-status="maintenance"] .noc-bar { background: var(--node-maint-fill); }
     .noc-body        { padding: 10px 13px; flex: 1; min-width: 0; }
     .noc-row         { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; }
     .noc-vdot        { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; background: var(--_ac); }
@@ -101,18 +115,23 @@ const VENDOR = {
 }
 // Manual links read as a quieter sibling of a discovered one, not as noise.
 const MANUAL_LINK = '#7C756E'
+const MODES = ['designed', 'discovered', 'subnets', 'geo']
 
 // ── NOC Device Node ───────────────────────────────────────────────────────────
 function DeviceNode({ data, selected }) {
   const c     = VENDOR[data.vendor] || VENDOR.default
   const infra = data._infra
   const snmp  = data.snmp_status === 'on'
+  // A device in a maintenance window is not being polled, so its last
+  // reachability is stale: say "maintenance" rather than up or down.
+  const { info } = useMaintenance()
+  const status = info(data.id) ? 'maintenance' : (data.status || 'unknown')
 
   return (
     <div style={{ position: 'relative', isolation: 'isolate' }}>
       <div
         className={`noc-card${infra ? ' infra' : ''}${selected ? ' sel' : ''}`}
-        data-status={data.status || 'unknown'}
+        data-status={status}
         style={{ '--_ac': c.accent, '--_tc': c.text, minWidth: infra ? '215px' : '170px' }}
       >
         <div className="noc-bar" />
@@ -193,9 +212,11 @@ function buildLayout(devices, links) {
 }
 
 // ── Edge builder ──────────────────────────────────────────────────────────────
-function buildEdges(links, accent) {
+// Colour says which protocol found the link, weight and dash how sure we are
+// (Task 6.2); the legend overlay explains both.
+function buildEdges(links) {
   return links.map(l => {
-    const discovered = l.link_type !== 'manual'
+    const style = linkStyle(l)
     return {
       id:        `e-${l.id}`,
       source:    String(l.source_device_id),
@@ -203,18 +224,39 @@ function buildEdges(links, accent) {
       type:      'default',
       animated:  false,
       label:     [l.source_interface, l.target_interface].filter(Boolean).join(' ↔ ') || undefined,
-      markerEnd: { type: MarkerType.ArrowClosed, width: 10, height: 10, color: discovered ? accent : MANUAL_LINK },
-      data:      { linkId: l.id },
-      style: {
-        stroke:          discovered ? accent : MANUAL_LINK,
-        strokeWidth:     discovered ? 1.5 : 1,
-        strokeDasharray: discovered ? undefined : '5 4',
-        opacity:         discovered ? 0.9 : 0.7,
-      },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 10, height: 10, color: style.stroke },
+      data:      { linkId: l.id, link: l },
+      style,
       labelStyle:   { fontSize: 8, fill: 'var(--text-muted)' },
       labelBgStyle: { fill: 'var(--bg-elevated)', fillOpacity: 0.85 },
     }
   })
+}
+
+function LinkTooltip({ hover }) {
+  const l = hover.link
+  const meta = protocolMeta(protocolOf(l))
+  const protos = l.evidence?.protocols?.length ? l.evidence.protocols : [protocolOf(l)]
+  return (
+    <div style={{
+      position: 'fixed', left: hover.x + 12, top: hover.y + 12, zIndex: 60, pointerEvents: 'none',
+      background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: `3px solid ${meta.color}`,
+      borderRadius: 8, padding: '7px 10px', fontSize: 11.5, boxShadow: 'var(--elev-3)', maxWidth: 300,
+    }}>
+      <div style={{ fontWeight: 700, color: meta.color }}>
+        {meta.label}{l.confidence != null ? ` · ${l.confidence}% confidence` : ''}
+      </div>
+      <div>Seen by: {protos.map((p) => protocolMeta(p).label).join(', ')}</div>
+      {(l.source_interface || l.target_interface) && (
+        <div>Ports: {l.source_interface || '?'} ↔ {l.target_interface || '?'}</div>
+      )}
+      {l.link_type !== 'manual' && (
+        <div style={{ color: 'var(--text-muted)' }}>
+          First seen {fmtTime(l.first_seen_at)}<br />Last seen {fmtTime(l.last_seen_at)}
+        </div>
+      )}
+    </div>
+  )
 }
 
 // ── Selected-node panel ───────────────────────────────────────────────────────
@@ -309,19 +351,9 @@ function FilterBtn({ active, onClick, children }) {
   )
 }
 
-function LegendLine({ color, dashed, label }) {
-  return (
-    <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: 'var(--text-muted)' }}>
-      <svg width="22" height="2" aria-hidden>
-        <line x1="0" y1="1" x2="22" y2="1" stroke={color} strokeWidth="1.5" strokeDasharray={dashed ? '4 3' : undefined} />
-      </svg>
-      {label}
-    </span>
-  )
-}
-
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function Topology() {
+  const { info: maintInfo } = useMaintenance()
   const { theme } = useTheme()
   const isDark    = theme === 'dark'
   const accent    = '#FF6B2B'
@@ -340,6 +372,9 @@ export default function Topology() {
   const [discovering,    setDiscovering]    = useState(false)
   const [discoverResult, setDiscoverResult] = useState(null)
   const [fullscreen,     setFullscreen]     = useState(false)
+  const [suggesting,     setSuggesting]     = useState(false)
+  const { user } = useAuth()
+  const canSetParents = ['admin', 'operator'].includes(user?.role)
 
   const [stats, setStats] = useState({ total: 0, online: 0, shown: 0, links: 0 })
 
@@ -382,10 +417,26 @@ export default function Topology() {
   // view, so rebuilding on each slice costs nothing.
   useEffect(() => {
     setNodes(buildLayout(shown.devices, shown.links))
-    setEdges(buildEdges(shown.links, accent))
-  }, [shown, setNodes, setEdges, accent])
+    setEdges(buildEdges(shown.links))
+  }, [shown, setNodes, setEdges])
 
-  const [mode, setMode] = useState(() => localStorage.getItem(MODE_KEY) || 'designed')
+  const [minConfidence, setMinConfidence] = useState(0)
+  const [hoverLink, setHoverLink] = useState(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const isAdmin = user?.role === 'admin'
+  const canRunDiscovery = !user?.restricted || user?.role === 'auditor'
+  const canEditSites = ['admin', 'operator'].includes(user?.role) && !user?.restricted
+
+  const protoCounts = useMemo(() => {
+    const c = {}
+    for (const l of graph.links) { const p = protocolOf(l); c[p] = (c[p] || 0) + 1 }
+    return c
+  }, [graph.links])
+
+  const [mode, setMode] = useState(() => {
+    const m = localStorage.getItem(MODE_KEY)
+    return MODES.includes(m) ? m : 'designed'
+  })
   const changeMode = (next) => {
     setMode(next)
     localStorage.setItem(MODE_KEY, next)
@@ -414,7 +465,8 @@ export default function Topology() {
       const [devRes, linkRes] = await Promise.all([api.get('/devices'), api.get('/topology/links')])
       const inScope = scopeIds ? devRes.data.filter((d) => scopeIds.has(d.id)) : devRes.data
       let devices   = inScope
-      const allLinks = linkRes.data
+      // Manual links have no confidence and always show.
+      const allLinks = linkRes.data.filter(l => l.confidence == null || l.confidence >= minConfidence)
 
       const onlineCount = devices.filter(d => d.status === 'up' || d.snmp_status === 'on').length
 
@@ -438,7 +490,7 @@ export default function Topology() {
     } finally {
       setInitialLoading(false)
     }
-  }, [scopeIds])
+  }, [scopeIds, minConfidence])
 
   useEffect(() => {
     if (bootedRef.current || mode !== 'discovered' || subnetPending) return
@@ -448,7 +500,17 @@ export default function Topology() {
 
   useEffect(() => {
     if (bootedRef.current && !subnetPending) load(onlineOnly, connectedOnly)
-  }, [onlineOnly, connectedOnly, scopeIds, subnetPending]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [onlineOnly, connectedOnly, scopeIds, subnetPending, minConfidence]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The administrator's default confidence floor seeds the slider, once.
+  const confSeeded = useRef(false)
+  useEffect(() => {
+    if (mode !== 'discovered' || confSeeded.current) return
+    confSeeded.current = true
+    api.get('/topology/settings')
+      .then((r) => { if (r.data.min_confidence) setMinConfidence(r.data.min_confidence) })
+      .catch(() => {})
+  }, [mode])
 
   // ── Fullscreen ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -505,6 +567,8 @@ export default function Topology() {
   const onNodeClick = useCallback((_e, node) => { setSelectedNode(node); setSelectedEdge(null)  }, [])
   const onEdgeClick = useCallback((_e, edge) => { setSelectedEdge(edge); setSelectedNode(null)  }, [])
   const onPaneClick = useCallback(() => { setSelectedNode(null); setSelectedEdge(null)           }, [])
+  const onEdgeEnter = useCallback((e, edge) => setHoverLink({ x: e.clientX, y: e.clientY, link: edge.data?.link }), [])
+  const onEdgeLeave = useCallback(() => setHoverLink(null), [])
 
   if (initialLoading && mode === 'discovered') return <PageLoader variant="topology" />
 
@@ -526,6 +590,8 @@ export default function Topology() {
           items={[
             { key: 'designed', label: 'Network map', icon: PenLine },
             { key: 'discovered', label: 'Live discovery', icon: Share2 },
+            { key: 'subnets', label: 'Subnets', icon: Network },
+            { key: 'geo', label: 'Geo', icon: Globe },
           ]}
           className="topo-tabs"
         />
@@ -560,9 +626,16 @@ export default function Topology() {
           )}
           {discoverResult && !discoverResult.error && (
             <span style={{ fontSize: 11.5, color: 'var(--success)' }}>
-              +{discoverResult.discovered ?? 0} links discovered
+              {discoverResult.links ?? discoverResult.discovered ?? 0} links
+              {discoverResult.created != null ? ` (${discoverResult.created} new)` : ''}
             </span>
           )}
+
+          <MacSearch />
+          <button onClick={() => setSettingsOpen(true)} className="ui-btn ui-btn-sm"
+            title="Discovery schedule, age-out and map tiles">
+            <CalendarClock size={13} aria-hidden="true" /> Schedule
+          </button>
 
           <button
             onClick={runDiscovery}
@@ -574,6 +647,17 @@ export default function Topology() {
               : <Radar size={13} aria-hidden="true" />}
             {discovering ? 'Scanning…' : 'Auto-discover'}
           </button>
+
+          {canSetParents && (
+            <button
+              onClick={() => setSuggesting(true)}
+              className="ui-btn ui-btn-sm"
+              title="Set each device's upstream parent from the discovered links, for alarm correlation"
+            >
+              <GitBranch size={13} aria-hidden="true" />
+              Suggest parents
+            </button>
+          )}
 
           <button
             onClick={() => load(onlineOnly, connectedOnly)}
@@ -609,7 +693,7 @@ export default function Topology() {
         <div style={{ width: 1, height: 14, background: 'var(--border)', margin: '0 2px' }} />
 
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          {['up', 'down', 'unknown'].map(s => (
+          {['up', 'down', 'maintenance', 'unknown'].map(s => (
             <span key={s} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: 'var(--text-muted)' }}>
               <span className={`nstat-chip nstat-chip-${s}`} aria-hidden="true" />
               {STATUS_LABEL[s]}
@@ -619,8 +703,6 @@ export default function Topology() {
 
         <div style={{ width: 1, height: 14, background: 'var(--border)', margin: '0 2px' }} />
 
-        <LegendLine color={accent}   label="Discovered" />
-        <LegendLine color={MANUAL_LINK} label="Manual" dashed />
         <div style={{ display: 'flex', gap: 9, marginLeft: 4, flexWrap: 'wrap' }}>
           {Object.entries(VENDOR).filter(([k]) => k !== 'default').map(([v, c]) => (
             <span key={v} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 8.5, fontFamily: "'Fira Code',monospace", letterSpacing: '.1em', textTransform: 'uppercase', color: c.text }}>
@@ -668,6 +750,9 @@ export default function Topology() {
             onNodeClick={onNodeClick}
             onEdgeClick={onEdgeClick}
             onPaneClick={onPaneClick}
+            onEdgeMouseEnter={onEdgeEnter}
+            onEdgeMouseMove={onEdgeEnter}
+            onEdgeMouseLeave={onEdgeLeave}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, maxZoom: 2.4 }}
@@ -687,21 +772,31 @@ export default function Topology() {
               size={1}
               color={isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)'}
             />
+            {/* A row in the corner, with the minimap stacked above it: both
+                default to bottom-right, where the minimap covered the buttons. */}
             <Controls
               position="bottom-right"
+              orientation="horizontal"
               style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}
             />
             {nodes.length <= 300 && (
               <MiniMap
                 nodeStrokeWidth={2}
-                nodeColor={n => (n.data?.status === 'down'
+                nodeColor={n => (maintInfo(n.data?.id)
+                  ? 'var(--plum)'
+                  : n.data?.status === 'down'
                   ? 'var(--stat-down)'
                   : (VENDOR[n.data?.vendor] || VENDOR.default).accent)}
                 nodeBorderRadius={4}
                 maskColor={isDark ? 'rgba(0,0,0,.6)' : 'rgba(0,0,0,.08)'}
-                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8 }}
+                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 8, marginBottom: 58 }}
               />
             )}
+
+            <Panel position="top-left" style={{ margin: 10 }}>
+              <TopologyLegend legend={LINK_LEGEND} counts={protoCounts}
+                minConfidence={minConfidence} onMinConfidence={setMinConfidence} />
+            </Panel>
 
             {/* Node info panel */}
             {selectedNode && (
@@ -729,9 +824,18 @@ export default function Topology() {
         />
       )}
         </>
+      ) : mode === 'subnets' ? (
+        <SubnetView scopeIds={scopeIds} isAdmin={isAdmin} />
+      ) : mode === 'geo' ? (
+        <GeoView scopeIds={scopeIds} canEdit={canEditSites} isAdmin={isAdmin} />
       ) : (
         <DesignedCanvas key={subnet} scopeIds={scopeIds} />
       )}
+      {hoverLink?.link && mode === 'discovered' && <LinkTooltip hover={hoverLink} />}
+      {suggesting && <SuggestParentsModal onClose={() => setSuggesting(false)} />}
+      <TopologySettings open={settingsOpen} onClose={() => setSettingsOpen(false)}
+        isAdmin={isAdmin} canRun={canRunDiscovery}
+        onRan={() => load(onlineOnly, connectedOnly)} />
     </div>
   )
 }

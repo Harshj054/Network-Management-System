@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, Gauge, Activity } from 'lucide-react'
 import api from '../../api'
 import { Card, CardHeader, EmptyState, TableSkeleton } from '../ui'
 import { fmtBits } from '../../utils/format'
+import { TIER_LABEL, fmtBucket, fmtTick } from '../../utils/timeRange'
 
 /* Interface throughput.
  *
@@ -34,8 +35,13 @@ function axisTick(v) {
   return String(v)
 }
 
-function BandwidthTooltip({ active, payload, label }) {
+const SERIES_NAME = {
+  in_bps: 'Inbound', out_bps: 'Outbound', in_max_bps: 'Inbound peak', out_max_bps: 'Outbound peak',
+}
+
+function BandwidthTooltip({ active, payload, tier }) {
   if (!active || !payload?.length) return null
+  const row = payload[0].payload
   return (
     <div
       className="rounded-lg p-2.5 text-[11.5px]"
@@ -46,7 +52,7 @@ function BandwidthTooltip({ active, payload, label }) {
         color: 'var(--text-primary)',
       }}
     >
-      <p className="ui-eyebrow mb-1.5">{label}</p>
+      <p className="ui-eyebrow mb-1.5">{row.t ? fmtBucket(row.t, tier) : row.time}</p>
       {/* The swatch carries the series identity; the text stays in the
           normal ink. Colouring the label itself drops it to the contrast of
           the series colour, which is chosen for marks, not for reading. */}
@@ -57,7 +63,7 @@ function BandwidthTooltip({ active, payload, label }) {
             style={{ width: 7, height: 7, background: p.stroke }}
             aria-hidden="true"
           />
-          <span>{p.dataKey === 'in_bps' ? 'Inbound' : 'Outbound'}</span>
+          <span>{SERIES_NAME[p.dataKey] || p.name}</span>
           <strong className="ui-num ml-auto">{fmtBits(p.value)}</strong>
         </p>
       ))}
@@ -80,30 +86,33 @@ function Tile({ label, value, sub, icon: Icon, color }) {
   )
 }
 
-export default function BandwidthPanel({ deviceId, hours }) {
+export default function BandwidthPanel({ deviceId, range, initialIface = '' }) {
   /* '' means "no choice made" and lets the server pick the busiest
      interface; ALL is the explicit summed view. Mounted with a key of
      deviceId by the parent, so moving between devices resets this without
      an effect that writes state during render. */
-  const [iface, setIface] = useState('')
+  const [iface, setIface] = useState(initialIface)
 
   /* One piece of state for the whole request, stamped with the parameters
      that produced it. Loading is then derived by comparing that stamp to
      what is currently being asked for, rather than being a second flag set
      synchronously inside the effect -- which React flags as a cascading
      render, and which goes out of sync the moment a response is dropped. */
-  const reqKey = `${deviceId}|${hours}|${iface}`
+  const reqKey = `${deviceId}|${range.key}|${iface}`
   const [result, setResult] = useState({ key: null, data: null })
 
   useEffect(() => {
     let cancelled = false
     api.get(`/metrics/bandwidth/${deviceId}`, {
-      params: { hours, ...(iface ? { interface: iface } : {}) },
+      params: {
+        ...(range.preset ? { preset: range.preset } : { hours: range.hours }),
+        ...(iface ? { interface: iface } : {}),
+      },
     })
       .then((r) => { if (!cancelled) setResult({ key: reqKey, data: r.data }) })
       .catch(() => { if (!cancelled) setResult({ key: reqKey, data: null }) })
     return () => { cancelled = true }
-  }, [deviceId, hours, iface, reqKey])
+  }, [deviceId, range.preset, range.hours, iface, reqKey])
 
   const loading = result.key !== reqKey
   const data = result.data
@@ -114,8 +123,12 @@ export default function BandwidthPanel({ deviceId, hours }) {
 
   const chartData = useMemo(() => (data?.series ?? []).map((p) => ({
     ...p,
-    time: new Date(p.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-  })), [data])
+    t: p.time,
+    time: fmtTick(p.time, range.key),
+  })), [data, range.key])
+  const tier = data?.summary?.tier || 'raw'
+  // Summaries of one interface carry each bucket's true peak.
+  const hasPeaks = chartData.some((p) => p.in_max_bps != null)
 
   const latest = chartData[chartData.length - 1]
   const summary = data?.summary
@@ -168,22 +181,22 @@ export default function BandwidthPanel({ deviceId, hours }) {
         <>
           <div className="ui-bw-tiles mt-4">
             <Tile
-              label="Inbound now" icon={ArrowDown} color={RX}
-              value={fmtBits(latest?.in_bps)}
-              sub={`avg ${fmtBits(summary?.avg_in_bps)}`}
+              label="Inbound avg" icon={ArrowDown} color={RX}
+              value={fmtBits(summary?.avg_in_bps)}
+              sub={`latest ${fmtBits(latest?.in_bps)} · min ${fmtBits(summary?.min_in_bps)}`}
             />
             <Tile
-              label="Outbound now" icon={ArrowUp} color={TX}
-              value={fmtBits(latest?.out_bps)}
-              sub={`avg ${fmtBits(summary?.avg_out_bps)}`}
+              label="Outbound avg" icon={ArrowUp} color={TX}
+              value={fmtBits(summary?.avg_out_bps)}
+              sub={`latest ${fmtBits(latest?.out_bps)} · min ${fmtBits(summary?.min_out_bps)}`}
             />
             <Tile
               label="Peak inbound" value={fmtBits(summary?.peak_in_bps)}
-              sub={`over ${hours}h`}
+              sub={`over ${range.label === '1H' || range.label === '6H' ? range.label : `the ${range.label.toLowerCase()}`}`}
             />
             <Tile
               label="Peak outbound" value={fmtBits(summary?.peak_out_bps)}
-              sub={`over ${hours}h`}
+              sub={`over ${range.label === '1H' || range.label === '6H' ? range.label : `the ${range.label.toLowerCase()}`}`}
             />
             <Tile
               label="Link speed" icon={Gauge}
@@ -199,9 +212,10 @@ export default function BandwidthPanel({ deviceId, hours }) {
           <div className="ui-bw-legend">
             <span><i style={{ background: RX }} aria-hidden="true" /><ArrowDown size={11} aria-hidden="true" /> Inbound</span>
             <span><i style={{ background: TX }} aria-hidden="true" /><ArrowUp size={11} aria-hidden="true" /> Outbound</span>
+            {hasPeaks && <span className="ui-meta">- - - highest reading in each bucket</span>}
             <span className="ui-meta ml-auto">
               bits/s · {active ? `${active} · ` : 'all interfaces summed · '}
-              {summary?.points} samples
+              {summary?.points} {tier === 'raw' ? 'samples' : `${TIER_LABEL[tier]} buckets`}
             </span>
           </div>
 
@@ -230,7 +244,7 @@ export default function BandwidthPanel({ deviceId, hours }) {
                 tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
                 tickFormatter={axisTick}
               />
-              <Tooltip content={<BandwidthTooltip />} cursor={{ stroke: 'var(--border)' }} />
+              <Tooltip content={<BandwidthTooltip tier={tier} />} cursor={{ stroke: 'var(--border)' }} />
               <Area
                 type="monotone" dataKey="in_bps" name="Inbound"
                 stroke={RX} strokeWidth={2} fill="url(#bw-rx)"
@@ -239,6 +253,16 @@ export default function BandwidthPanel({ deviceId, hours }) {
                 type="monotone" dataKey="out_bps" name="Outbound"
                 stroke={TX} strokeWidth={2} fill="url(#bw-tx)"
               />
+              {/* Each bucket's highest reading: an hourly average can hide
+                  a five-minute burst that filled the link. */}
+              {hasPeaks && (
+                <Area type="monotone" dataKey="in_max_bps" name="Inbound peak"
+                      stroke={RX} strokeWidth={1} strokeDasharray="3 3" fill="none" />
+              )}
+              {hasPeaks && (
+                <Area type="monotone" dataKey="out_max_bps" name="Outbound peak"
+                      stroke={TX} strokeWidth={1} strokeDasharray="3 3" fill="none" />
+              )}
             </AreaChart>
           </ResponsiveContainer>
 

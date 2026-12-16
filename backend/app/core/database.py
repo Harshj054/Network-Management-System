@@ -16,4 +16,12 @@ class Base(DeclarativeBase):
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
-        yield session
+        try:
+            yield session
+        except Exception:
+            # End the transaction here, not whenever the pool eventually
+            # reclaims the connection. An audit advisory lock held by a failed
+            # request otherwise blocks every later request that needs a
+            # database connection, including login.
+            await session.rollback()
+            raise

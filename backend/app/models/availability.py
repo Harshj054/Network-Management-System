@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    BigInteger, Column, DateTime, Float, ForeignKey, Integer, String,
+    BigInteger, Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint,
 )
 
 from app.core.database import Base
@@ -37,6 +37,7 @@ class PollerRun(Base):
     """
 
     __tablename__ = "poller_runs"
+    __table_args__ = (UniqueConstraint("node_id", "run_key", name="uq_poller_runs_node_key"),)
 
     id = Column(Integer, primary_key=True)
     pid = Column(Integer, nullable=True)
@@ -45,3 +46,7 @@ class PollerRun(Base):
     last_seen_at = Column(DateTime(timezone=True), nullable=False,
                           default=lambda: datetime.now(timezone.utc))
     cycles = Column(Integer, nullable=False, default=0)
+    # Phase 10: which poller watched (NULL = central) and the node's own key
+    # for the run, so windows a remote poller reports late are merged, not doubled.
+    node_id = Column(Integer, ForeignKey("poller_nodes.id", ondelete="CASCADE"), nullable=True)
+    run_key = Column(String(64), nullable=True)

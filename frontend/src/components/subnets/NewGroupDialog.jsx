@@ -8,7 +8,7 @@ import EntriesEditor from './EntriesEditor'
  * Create a group. Controls stay enabled and say what is missing when pressed,
  * because a form that silently refuses to act reads as a broken one.
  */
-export default function NewGroupDialog({ onClose, onCreated }) {
+export default function NewGroupDialog({ onClose, onCreated, allowEmpty = false }) {
   const toast = useToast()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -23,7 +23,7 @@ export default function NewGroupDialog({ onClose, onCreated }) {
   const validate = () => {
     const found = {}
     if (!name.trim()) found.name = 'Enter a group name.'
-    if (!entries.some((e) => !e.exclude)) found.entries = 'Add at least one IP address, range, subnet or device.'
+    if (!allowEmpty && !entries.some((e) => !e.exclude)) found.entries = 'Add at least one IP address, range, subnet or device.'
     else if (preview?.entries?.some((e) => e.error)) found.entries = 'Fix or remove the entries marked in red.'
     else if (preview?.conflicts?.length) found.entries = 'Resolve the overlaps with other groups first.'
     if (password.length < 8) found.password = 'Use at least 8 characters.'
@@ -63,7 +63,9 @@ export default function NewGroupDialog({ onClose, onCreated }) {
       size="lg"
       icon={Layers}
       title="New group"
-      description="Add a complete subnet, a range of IPs, single IPs or specific devices."
+      description={allowEmpty
+        ? 'Leave entries empty to create a group for a scan to fill, or add addresses now.'
+        : 'Add a complete subnet, a range of IPs, single IPs or specific devices.'}
       footer={(
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

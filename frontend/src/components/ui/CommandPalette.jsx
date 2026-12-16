@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
   Search, CornerDownLeft, ArrowUp, ArrowDown, Server, LayoutDashboard, Boxes,
-  KeyRound, Radar, Share2, Bell, ScrollText, ShieldCheck } from 'lucide-react'
+  KeyRound, Radar, Share2, Bell, ScrollText, ShieldCheck, Users } from 'lucide-react'
 import api from '../../api'
 
 /**
@@ -29,6 +29,8 @@ const NAV_ITEMS = [
   { id: 'nav-creds',      label: 'Credentials', to: '/credentials', icon: KeyRound,        keywords: 'secrets vault ssh keys accounts' },
   { id: 'nav-alerts',     label: 'Alerts',      to: '/alerts',      icon: Bell,            keywords: 'notifications rules thresholds incidents' },
   { id: 'nav-logs',       label: 'System Logs', to: '/logs',        icon: ScrollText,      keywords: 'syslog messages events severity' },
+  { id: 'nav-groups',     label: 'Groups',      to: '/groups',      icon: Boxes,           keywords: 'groups subnets scopes access grants', adminOnly: true },
+  { id: 'nav-accounts',   label: 'Accounts',    to: '/accounts',    icon: Users,           keywords: 'users accounts roles permissions grants', adminOnly: true },
   { id: 'nav-audit',      label: 'Audit',       to: '/audit',       icon: ShieldCheck,     keywords: 'audit records devices history', auditorOnly: true },
 ].map((i) => ({ ...i, group: 'Pages' }))
 
@@ -55,7 +57,8 @@ function CommandPalettePanel({ onClose }) {
   const navigate = useNavigate()
   const { user } = useAuth()
   const navItems = useMemo(() => NAV_ITEMS.filter((i) => (
-    !hiddenFromUser(user, i.to) && (!i.auditorOnly || isAuditor(user))
+    !hiddenFromUser(user, i.to) && (!i.auditorOnly || isAuditor(user)) &&
+    (!i.adminOnly || user?.role === 'admin')
   )), [user])
   const [query, setQuery] = useState('')
   const [devices, setDevices] = useState([])

@@ -37,3 +37,12 @@ export {
 
 export { default as CommandPalette } from './CommandPalette'
 export { default as useCommandPalette } from './useCommandPalette'
+export { default as SeverityBadge } from './SeverityBadge'
+export {
+  SEVERITY_ORDER,
+  SEVERITY_META,
+  severityKey,
+  severityMeta,
+  severityRank,
+  worstSeverity,
+} from './severity'

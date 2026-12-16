@@ -28,6 +28,7 @@ KIND_LABELS = {
     "combined": "Compliance posture and audit trail activity",
     "estate": "Device estate",
     "device": "Single device record",
+    "daily_summary": "Daily infrastructure summary",
 }
 
 STATUS_LABELS = {
@@ -271,6 +272,8 @@ def _sheets(data: ReportData) -> list[tuple[str, list[str], list[list]]]:
 
     out.extend(_estate_sheets(c))
     out.extend(_device_sheets(c))
+    from app.reports import extra
+    out.extend(extra.sheets(c))
     return out
 
 
@@ -428,6 +431,27 @@ def _estate_sheets(c: dict) -> list[tuple[str, list[str], list[list]]]:
                       _fmt_dt(o["recovered"]) if o["recovered"] else "",
                       round(o["seconds"] or 0), o["ongoing"]]
                      for o in c["estate_outages"]]))
+
+    if (c.get("estate_link_sla") or {}).get("groups"):
+        groups = c["estate_link_sla"]["groups"]
+        out.append(("link_sla_combined",
+                    ["group", "site", "combined_availability_pct", "combined_down_seconds",
+                     "combined_outages", "longest_outage_seconds", "target_pct", "met"],
+                    [[g["name"], g["site"] or "", g["combined_availability_pct"],
+                      round(g["combined_down_seconds"]), g["combined_outages"],
+                      round(g["combined_longest_seconds"]), g["combined_target_pct"],
+                      "" if g["combined_met"] is None else g["combined_met"]]
+                     for g in groups]))
+        out.append(("link_sla_per_link",
+                    ["group", "role", "isp", "circuit", "device", "ip", "interface",
+                     "availability_pct", "down_seconds", "outages", "longest_outage_seconds",
+                     "maintenance_seconds", "target_pct", "met"],
+                    [[g["name"], m["role"], m["isp"] or "", m["circuit"] or "", m["device"],
+                      m["ip"], m["interface"], m["availability_pct"], round(m["down_seconds"]),
+                      m["outages"], round(m["longest_outage_seconds"]),
+                      round(m["maintenance_seconds"]), m["target_pct"],
+                      "" if m["met"] is None else m["met"]]
+                     for g in groups for m in g["members"]]))
 
     if c.get("estate_roster") is not None:
         out.append(("device_roster",

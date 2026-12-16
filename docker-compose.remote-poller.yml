@@ -1,0 +1,45 @@
+# Remote / regional poller (Task 10.1) -- runs at a site, not on the central server.
+#
+#   1. In the NMS UI (Pollers), add a node and copy its token (shown once).
+#   2. On the site host:  mkdir -p remote-poller && echo -n '<token>' > remote-poller/token
+#                         chmod 600 remote-poller/token
+#   3. POLLER_NODE=<name> POLLER_UPSTREAM_URL=https://<central>:5010 \
+#        docker compose -p nms_remote -f docker-compose.remote-poller.yml up -d
+#
+# The poller needs outbound HTTPS to its upstream only. If the link drops it
+# keeps polling and buffers results in remote-poller/<node>.sqlite3 (capped at
+# POLLER_BUFFER_MAX_MB, oldest dropped first and reported), and sends them in
+# order once the link is back.
+#
+# Regional tier: set POLLER_RELAY_PORT (and publish it) on the regional node;
+# child nodes then use POLLER_UPSTREAM_URL=https://<regional>:<port>.
+# Mutual TLS: POLLER_CLIENT_CERT/POLLER_CLIENT_KEY (and POLLER_CA_FILE for a
+# private CA), with the node set to "mtls" or "both" and its certificate CN.
+services:
+  remote-poller:
+    image: ${NMS_BACKEND_IMAGE:-netorbit-v3-backend:latest}
+    command: ["remote_poller"]
+    restart: unless-stopped
+    environment:
+      POLLER_NODE: ${POLLER_NODE:?set POLLER_NODE to the node name from the UI}
+      POLLER_UPSTREAM_URL: ${POLLER_UPSTREAM_URL:?set POLLER_UPSTREAM_URL to the central API (or regional relay)}
+      POLLER_TOKEN_FILE: /app/storage/remote/token
+      POLLER_STORAGE: /app/storage/remote
+      POLLER_BUFFER_MAX_MB: ${POLLER_BUFFER_MAX_MB:-512}
+      POLLER_CA_FILE: ${POLLER_CA_FILE:-}
+      POLLER_CLIENT_CERT: ${POLLER_CLIENT_CERT:-}
+      POLLER_CLIENT_KEY: ${POLLER_CLIENT_KEY:-}
+      POLLER_VERIFY_TLS: ${POLLER_VERIFY_TLS:-true}
+      POLLER_RELAY_PORT: ${POLLER_RELAY_PORT:-}
+      POLLER_SNMP_CONCURRENCY: ${POLLER_SNMP_CONCURRENCY:-256}
+      POLLER_PING_CONCURRENCY: ${POLLER_PING_CONCURRENCY:-64}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./remote-poller:/app/storage/remote
+    # ICMP availability checks need raw sockets.
+    cap_add: [NET_RAW]
+    # Regional nodes only: publish the relay port for child pollers.
+    # ports: ["${POLLER_RELAY_PORT}:${POLLER_RELAY_PORT}"]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

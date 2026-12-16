@@ -19,12 +19,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # iputils-ping: reachability checks and discovery.
+# traceroute: the Trace route action on the network map.
 # snmp: net-snmp command-line tools, used for troubleshooting from inside the container.
 # openssh-client: ssh-keygen and known_hosts handling for the SSH console.
 # pango, harfbuzz and fonts: WeasyPrint, which renders PDF reports.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        iputils-ping snmp openssh-client tini \
+        iputils-ping traceroute snmp openssh-client tini \
         libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz0b libharfbuzz-subset0 \
         fonts-dejavu-core fontconfig \
  && rm -rf /var/lib/apt/lists/*

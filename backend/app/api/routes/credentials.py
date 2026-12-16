@@ -22,7 +22,7 @@ from app.schemas.credential import (
 
 
 def _encrypt_secrets(data: dict) -> dict:
-    for key in ("password", "community_string"):
+    for key in ("password", "community_string", "priv_password"):
         if data.get(key):
             data[key] = encrypt_value(data[key])
     return data

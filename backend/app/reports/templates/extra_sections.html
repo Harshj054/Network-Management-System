@@ -1,0 +1,164 @@
+{# Phases 8 and 9: the daily infrastructure summary and lifecycle sections. #}
+{% macro life_table(rows) %}
+  <table>
+    <thead><tr><th>Device</th><th>Model</th><th>Serial</th><th>Status</th>
+      <th>End of sale</th><th>Last day of support</th><th>Replacement</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr><td>{{ r.device }}<br><span class="muted mono">{{ r.ip_address }}</span></td>
+        <td>{{ r.model or '—' }}</td><td class="mono">{{ r.serial_number or '—' }}</td>
+        <td>{{ r.status|replace('_', ' ') }}</td>
+        <td>{{ r.end_of_sale or '—' }}</td><td>{{ r.last_day_of_support or '—' }}</td>
+        <td>{{ r.replacement or '—' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+{% endmacro %}
+
+{% if 'daily_overview' in d.sections and c.daily_overview %}
+{% set o = c.daily_overview %}
+<section class="first">
+  <h2>At a glance</h2>
+  <p>{{ d.period_start|dt }} to {{ d.period_end|dt }}.</p>
+  <table>
+    <tbody>
+      <tr><td>Devices monitored</td><td class="num">{{ o.devices }}</td></tr>
+      <tr><td>Down at the time of the report</td><td class="num">{{ o.down }}</td></tr>
+      <tr><td>Added during the day</td><td class="num">{{ o.added }}</td></tr>
+      <tr><td>Estate availability</td><td class="num">{% if o.uptime_pct is not none %}{{ o.uptime_pct|pct }}{% else %}—{% endif %}</td></tr>
+      <tr><td>Alarms raised</td><td class="num">{{ o.alarms_raised }}</td></tr>
+      <tr><td>Alarms open now</td><td class="num">{{ o.alarms_open_now }}</td></tr>
+      <tr><td>Devices past end of support</td><td class="num">{{ o.past_end_of_support }}</td></tr>
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if 'daily_availability' in d.sections and c.daily_availability %}
+<section>
+  <h2>Availability</h2>
+  {% if not c.daily_availability.down_now %}
+  <p>No device was down when this report was generated.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Device</th><th>Address</th><th>Down since</th><th>Critical</th></tr></thead>
+    <tbody>{% for r in c.daily_availability.down_now %}
+      <tr><td>{{ r.device }}</td><td class="mono">{{ r.ip_address }}</td>
+        <td>{{ r.state_since|dt }}</td><td>{{ 'Yes' if r.is_critical else '' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'daily_alarms' in d.sections and c.daily_alarms %}
+{% set a = c.daily_alarms %}
+<section>
+  <h2>Alarms</h2>
+  <table>
+    <thead><tr><th>Severity</th><th class="num">Raised</th><th class="num">Open now</th></tr></thead>
+    <tbody>{% for s, n in a.by_severity.items() %}
+      <tr><td>{{ s|capitalize }}</td><td class="num">{{ n }}</td><td class="num">{{ a.open_now.get(s, 0) }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% if a.top_devices %}
+  <h3>Devices with the most alarms</h3>
+  <table><tbody>{% for r in a.top_devices %}<tr><td>{{ r.device }}</td><td class="num">{{ r.alarms }}</td></tr>{% endfor %}</tbody></table>
+  {% endif %}
+  {% if a.worst %}
+  <h3>Most severe</h3>
+  <table>
+    <thead><tr><th>Severity</th><th>Device</th><th>Message</th><th>Raised</th><th>Cleared</th></tr></thead>
+    <tbody>{% for r in a.worst %}
+      <tr><td>{{ r.severity|capitalize }}</td><td>{{ r.device or '—' }}</td><td>{{ r.message }}</td>
+        <td>{{ r.raised_at|dt }}</td><td>{% if r.cleared_at %}{{ r.cleared_at|dt }}{% else %}open{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'daily_utilisation' in d.sections and c.daily_utilisation %}
+{% set u = c.daily_utilisation %}
+<section>
+  <h2>Utilisation</h2>
+  {% for key, label, unit in [('cpu', 'CPU (average)', '%'), ('memory', 'Memory (average)', '%'), ('storage', 'Storage (peak)', '%')] %}
+  <h3>{{ label }}</h3>
+  {% if not u[key] %}<p class="muted">No samples in this period.</p>{% else %}
+  <table><tbody>{% for r in u[key] %}
+    <tr><td>{{ r.device }}{% if r.target %} <span class="muted">{{ r.target }}</span>{% endif %}</td>
+      <td class="num">{{ r.value }} {{ unit }}</td></tr>
+  {% endfor %}</tbody></table>
+  {% endif %}
+  {% endfor %}
+  {% if u.wan_qos %}
+  <h3>WAN probes with loss or failures</h3>
+  <table>
+    <thead><tr><th>Device</th><th>Probe</th><th>Type</th><th>Target</th><th class="num">Loss %</th><th class="num">RTT ms</th></tr></thead>
+    <tbody>{% for r in u.wan_qos %}
+      <tr><td>{{ r.device }}</td><td>{{ r.source }} {{ r.probe_key }}</td><td>{{ r.op_type }}</td>
+        <td>{{ r.target or '—' }}</td><td class="num">{{ r.last_values.get('loss_pct', '—') }}</td>
+        <td class="num">{{ r.last_values.get('rtt_ms', '—') }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'daily_changes' in d.sections and c.daily_changes %}
+<section>
+  <h2>Changes</h2>
+  <p>{{ c.daily_changes.total }} configuration change(s) made by people during the day, by action.</p>
+  {% if c.daily_changes.by_action %}
+  <table><tbody>{% for r in c.daily_changes.by_action %}
+    <tr><td class="mono">{{ r.action }}</td><td class="num">{{ r.count }}</td></tr>
+  {% endfor %}</tbody></table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'daily_lifecycle' in d.sections and c.daily_lifecycle %}
+{% set l = c.daily_lifecycle %}
+<section>
+  <h2>End of life exposure</h2>
+  <p>{{ l.end_of_support }} device(s) past their last day of support, {{ l.end_of_sale }} past end of sale,
+     {{ l.within_90_days }} reaching a date within 90 days.</p>
+  {% if l.rows %}{{ life_table(l.rows) }}{% endif %}
+</section>
+{% endif %}
+
+{% if 'estate_lifecycle' in d.sections and c.estate_lifecycle %}
+{% set l = c.estate_lifecycle %}
+<section>
+  <h2>Lifecycle (EoL / EoS)</h2>
+  {% if not l.rows %}
+  <p>No device in this report matches a lifecycle record. Lifecycle dates are matched on the device model
+     against the records an administrator imports.</p>
+  {% else %}
+  <p>{% for s, n in l.by_status.items() %}{{ s|replace('_', ' ') }}: {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  {{ life_table(l.rows) }}
+  {% endif %}
+</section>
+{% endif %}
+
+{% if 'device_hardware' in d.sections and c.device_hardware %}
+{% set h = c.device_hardware %}
+<section>
+  <h2>Hardware and lifecycle</h2>
+  <p>Chassis serial: <span class="mono">{{ h.serial_number or 'not reported' }}</span>.
+  {% if h.lifecycle %}Model {{ h.lifecycle.product_id }}: {{ h.lifecycle.status|replace('_', ' ') }}
+  (end of sale {{ h.lifecycle.end_of_sale or '—' }}, last day of support {{ h.lifecycle.last_day_of_support or '—' }}).
+  {% else %}No lifecycle record matches this model.{% endif %}</p>
+  {% if h.components %}
+  <table>
+    <thead><tr><th>Class</th><th>Name</th><th>Model</th><th>Serial</th><th>HW / FW / SW</th><th>Lifecycle</th></tr></thead>
+    <tbody>{% for i in h.components %}
+      <tr><td>{{ i['class'] }}</td><td>{{ i.name or '—' }}</td><td>{{ i.model or '—' }}</td>
+        <td class="mono">{{ i.serial or '—' }}</td>
+        <td>{{ i.hw_rev or '—' }} / {{ i.fw_rev or '—' }} / {{ i.sw_rev or '—' }}</td>
+        <td>{% if i.lifecycle %}{{ i.lifecycle.status|replace('_', ' ') }}{% else %}—{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted">The device has not reported an ENTITY-MIB inventory.</p>{% endif %}
+</section>
+{% endif %}

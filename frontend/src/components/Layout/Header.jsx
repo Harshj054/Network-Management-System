@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useRealtime } from '../../context/RealtimeContext'
 import CommandPalette from '../ui/CommandPalette'
 import useCommandPalette from '../ui/useCommandPalette'
+import { severityMeta } from '../ui/severity'
 
 export default function Header() {
   const { user, logout } = useAuth()
@@ -20,8 +21,8 @@ export default function Header() {
         <div
           className="flex items-center justify-between gap-3 px-5 py-2 anim-fade-in"
           style={{
-            background: alertBanner.severity === 'critical' ? 'var(--danger-dim)' : 'var(--warning-dim)',
-            color: alertBanner.severity === 'critical' ? 'var(--danger)' : 'var(--warning)',
+            background: severityMeta(alertBanner.severity).bg,
+            color: severityMeta(alertBanner.severity).bar,
             borderBottom: '1px solid var(--border)',
           }}
           role="alert"
